@@ -41,8 +41,9 @@ export class CategoryTree {
   /** Ids that could not be placed, because of a missing parent or a cycle. */
   readonly orphaned: readonly number[];
 
-  constructor(db: MmexDatabase) {
-    this.delimiter = db.info.get("categ_delimiter") ?? ":";
+  /** `info` as for CurrencyResolver: open-time INFOTABLE unless a live copy is passed. */
+  constructor(db: MmexDatabase, info: ReadonlyMap<string, string> = db.info) {
+    this.delimiter = info.get("categ_delimiter") ?? ":";
 
     const rows = db.query<{
       CATEGID: number;

@@ -40,7 +40,7 @@ const isoDate = z
 const EXCLUDED_ALWAYS = ["void transactions", "soft-deleted transactions"];
 
 export function registerAnalyticsTools(server: McpServer, context: ServerContext): void {
-  const { db, resolver, tree } = context;
+  const { db } = context;
 
   // -------------------------------------------------------------------------
   server.registerTool(
@@ -96,6 +96,7 @@ export function registerAnalyticsTools(server: McpServer, context: ServerContext
       annotations: READ_ONLY_TOOL,
     },
     (args) => {
+      const { resolver, tree } = context.current();
       const limit = clampLimit(args.limit, 25, 200);
       const result = spendingByCategory(db, resolver, tree, {
         ...(args.from !== undefined ? { from: args.from } : {}),
@@ -174,6 +175,7 @@ export function registerAnalyticsTools(server: McpServer, context: ServerContext
       annotations: READ_ONLY_TOOL,
     },
     (args) => {
+      const { resolver } = context.current();
       const result = accountBalances(db, resolver, {
         ...(args.asOf !== undefined ? { asOf: args.asOf } : {}),
         includeClosed: args.includeClosed,
@@ -249,6 +251,7 @@ export function registerAnalyticsTools(server: McpServer, context: ServerContext
       annotations: READ_ONLY_TOOL,
     },
     (args) => {
+      const { resolver } = context.current();
       const result = incomeVsExpense(db, resolver, {
         ...(args.from !== undefined ? { from: args.from } : {}),
         ...(args.to !== undefined ? { to: args.to } : {}),
@@ -340,6 +343,7 @@ export function registerAnalyticsTools(server: McpServer, context: ServerContext
       annotations: READ_ONLY_TOOL,
     },
     (args) => {
+      const { resolver, tree } = context.current();
       const limit = clampLimit(args.limit, 25, 200);
       const offset = Math.max(0, args.offset ?? 0);
       const result = searchTransactions(db, resolver, tree, {
@@ -412,6 +416,7 @@ export function registerAnalyticsTools(server: McpServer, context: ServerContext
       annotations: READ_ONLY_TOOL,
     },
     (args) => {
+      const { tree } = context.current();
       const limit = clampLimit(args.limit, 100, 500);
       const needle = args.contains?.toLowerCase();
       const matching = tree

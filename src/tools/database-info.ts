@@ -99,7 +99,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
         "SELECT CURRENCY_SYMBOL FROM CURRENCYFORMATS_V1 ORDER BY CURRENCYID",
       );
 
-      const baseId = db.info.get("basecurrencyid");
+      const baseId = db.liveInfo().get("basecurrencyid");
       const base = baseId
         ? db.queryOne<{ CURRENCY_SYMBOL: string }>(
             "SELECT CURRENCY_SYMBOL FROM CURRENCYFORMATS_V1 WHERE CURRENCYID = ?",

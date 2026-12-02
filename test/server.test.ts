@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type MmexDatabase, openReadOnly } from "../src/db/connection.js";
+import { type MmexDatabase, openReadOnly, openWriter } from "../src/db/connection.js";
 import { generateFixture } from "../src/fixture/generate.js";
 import { buildServer } from "../src/server/server.js";
 
@@ -234,6 +234,42 @@ describe("every tool obeys the result contract", () => {
       );
       expect(text, `${name} summary should not be raw JSON`).not.toMatch(/^\s*[{[]/);
     }
+    await client.close();
+    db.close();
+  });
+});
+
+describe("cached state follows the file", () => {
+  it("sees a category written by another connection without a restart", async () => {
+    // The category tree is cached at startup. Write mode commits through a
+    // separate connection, and Money Manager EX can edit the file while the
+    // server runs; either way the next call must see the change.
+    const own = join(dir, "refresh.mmb");
+    generateFixture(own, { seed: 7 });
+    const db = openReadOnly(own);
+    const { server } = buildServer({ db });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    const names = async (): Promise<string[]> => {
+      const result = await client.callTool({
+        name: "mmex_categories",
+        arguments: { contains: "Zeppelin", limit: 500 },
+      });
+      return (result.structuredContent as { categories: { name: string }[] }).categories.map((c) => c.name);
+    };
+    expect(await names()).toEqual([]);
+
+    const writer = openWriter(own);
+    writer.transaction((w) => {
+      w.prepare(
+        "INSERT INTO CATEGORY_V1 (CATEGNAME, ACTIVE, PARENTID) VALUES ('Zeppelin rides', 1, -1)",
+      ).run();
+    });
+    writer.close();
+
+    expect(await names()).toEqual(["Zeppelin rides"]);
     await client.close();
     db.close();
   });

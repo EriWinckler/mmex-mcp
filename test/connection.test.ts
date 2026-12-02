@@ -9,12 +9,12 @@
  but WITHOUT ANY WARRANTY; without even the implied warranty of
  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  ********************************************************/
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { MmexDatabaseError, openReadOnly } from "../src/db/connection.js";
+import { MmexDatabaseError, openReadOnly, openWriter } from "../src/db/connection.js";
 import { makeGarbageFile, makeNonMmexDb, makeTinyMmexDb } from "./helpers/tiny-db.js";
 
 const cleanup: string[] = [];
@@ -197,5 +197,88 @@ describe("snapshot mode", () => {
     const db = openReadOnly(path, { snapshot: true });
     db.close();
     expect(() => db.close()).not.toThrow();
+  });
+});
+
+describe("write connection", () => {
+  it("writes inside BEGIN IMMEDIATE and the read handle sees the commit", () => {
+    const { path, dir } = makeTinyMmexDb();
+    cleanup.push(dir);
+    const reader = openReadOnly(path);
+    const before = reader.dataVersion();
+
+    const writer = openWriter(path);
+    writer.transaction((db) => {
+      db.prepare("INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, CURRENCYID) VALUES (7, 'A', 1)").run();
+    });
+    writer.close();
+
+    expect(reader.dataVersion()).not.toBe(before);
+    expect(reader.queryOne<{ n: number }>("SELECT COUNT(*) n FROM ACCOUNTLIST_V1")?.n).toBe(1);
+    reader.close();
+  });
+
+  it("rolls back everything when the callback throws, leaving the file byte-identical", () => {
+    const { path, dir } = makeTinyMmexDb();
+    cleanup.push(dir);
+    const bytes = readFileSync(path);
+    const writer = openWriter(path);
+    expect(() =>
+      writer.transaction((db) => {
+        db.prepare(
+          "INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, CURRENCYID) VALUES (7, 'A', 1)",
+        ).run();
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    writer.close();
+    expect(readFileSync(path).equals(bytes)).toBe(true);
+  });
+
+  it("backs up to a new owner-only file and never overwrites one", () => {
+    const { path, dir } = makeTinyMmexDb();
+    cleanup.push(dir);
+    const backup = join(dir, "backup.mmb");
+    const writer = openWriter(path);
+    writer.backupTo(backup);
+    expect(() => writer.backupTo(backup)).toThrow();
+    writer.close();
+
+    const copy = new Database(backup, { readonly: true });
+    expect(copy.pragma("user_version", { simple: true })).toBe(21);
+    copy.close();
+    if (process.platform !== "win32") expect(statSync(backup).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses VACUUM INTO on the read handle, which is why backups use the writer", () => {
+    const { path, dir } = makeTinyMmexDb();
+    cleanup.push(dir);
+    const reader = openReadOnly(path);
+    expect(() => reader.query(`VACUUM INTO '${join(dir, "x.mmb")}'`)).toThrow();
+    reader.close();
+  });
+
+  it("reads INFOTABLE and the schema version live, not only at open", () => {
+    const { path, dir } = makeTinyMmexDb();
+    cleanup.push(dir);
+    const reader = openReadOnly(path);
+    expect(reader.liveInfo().get("isused")).toBeUndefined();
+
+    const raw = new Database(path);
+    raw.exec(
+      "INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('ISUSED', 'TRUE'); PRAGMA user_version = 22;",
+    );
+    raw.close();
+
+    expect(reader.info.get("isused")).toBeUndefined(); // open-time snapshot, unchanged
+    expect(reader.liveInfo().get("isused")).toBe("TRUE");
+    expect(reader.liveSchemaVersion()).toBe(22);
+    reader.close();
+  });
+
+  it("refuses a file that is not a database", () => {
+    const { path, dir } = makeGarbageFile("x.mmb");
+    cleanup.push(dir);
+    expect(() => openWriter(path)).toThrow(MmexDatabaseError);
   });
 });

@@ -113,6 +113,44 @@ export interface MmexDatabase {
   verifyReadOnly(): ReadOnlyProof;
   query<T>(sql: string, params?: Record<string, unknown> | unknown[]): T[];
   queryOne<T>(sql: string, params?: Record<string, unknown> | unknown[]): T | undefined;
+  /**
+   * SQLite's `PRAGMA data_version` on this read handle. It changes whenever
+   * ANOTHER connection commits to the file (our own writer, or Money Manager
+   * EX), and never because of this handle, which cannot write. Cheap enough to
+   * call before every tool, which is how cached state learns it went stale.
+   */
+  dataVersion(): number;
+  /** INFOTABLE_V1 as it is now, lowercased keys. `info` above is the value at open. */
+  liveInfo(): ReadonlyMap<string, string>;
+  /** `PRAGMA user_version` as it is now. `schema` above is the value at open. */
+  liveSchemaVersion(): number;
+  close(): void;
+}
+
+/**
+ * A short-lived writable connection, opened only by write mode and only for
+ * the duration of one commit. The long-lived read handle above stays
+ * read-only in every mode.
+ */
+export interface MmexWriter {
+  /**
+   * Copy the database to `destinationPath` with VACUUM INTO.
+   *
+   * Must run outside a transaction: SQLite refuses VACUUM inside one, and the
+   * read handle cannot do it at all (query_only refuses it with
+   * SQLITE_READONLY). The file is created first with mode 0600 and exclusive
+   * create, so the copy of the user's finances is never readable by others,
+   * not even for an instant, and an existing file is never overwritten.
+   */
+  backupTo(destinationPath: string): void;
+  /**
+   * Run `fn` inside BEGIN IMMEDIATE ... COMMIT, rolling back on any throw.
+   *
+   * IMMEDIATE takes the write lock up front, so every check made inside `fn`
+   * holds until COMMIT: nothing (Money Manager EX included) can change the
+   * file between the check and the write.
+   */
+  transaction<T>(fn: (db: Database.Database) => T): T;
   close(): void;
 }
 
@@ -260,14 +298,7 @@ export function openReadOnly(path: string, options: OpenOptions = {}): MmexDatab
     );
   }
 
-  const info = new Map<string, string>();
-  if (present.has("INFOTABLE_V1")) {
-    for (const row of db
-      .prepare<[], { INFONAME: string; INFOVALUE: string }>("SELECT INFONAME, INFOVALUE FROM INFOTABLE_V1")
-      .all()) {
-      info.set(row.INFONAME.toLowerCase(), row.INFOVALUE);
-    }
-  }
+  const info = readInfo(db);
 
   // SQLite reports 0 for a file that never set user_version.
   const userVersion = db.pragma("user_version", { simple: true }) as number;
@@ -308,6 +339,15 @@ export function openReadOnly(path: string, options: OpenOptions = {}): MmexDatab
       const statement = db.prepare(sql);
       return (params === undefined ? statement.get() : statement.get(params)) as T | undefined;
     },
+    dataVersion(): number {
+      return db.pragma("data_version", { simple: true }) as number;
+    },
+    liveInfo(): ReadonlyMap<string, string> {
+      return readInfo(db);
+    },
+    liveSchemaVersion(): number {
+      return db.pragma("user_version", { simple: true }) as number;
+    },
     close(): void {
       if (closed) return;
       closed = true;
@@ -316,4 +356,69 @@ export function openReadOnly(path: string, options: OpenOptions = {}): MmexDatab
     },
   };
   return handle;
+}
+
+function readInfo(db: Database.Database): Map<string, string> {
+  const info = new Map<string, string>();
+  const exists = db
+    .prepare<[], { n: number }>(
+      "SELECT COUNT(*) n FROM sqlite_master WHERE type = 'table' AND name = 'INFOTABLE_V1'",
+    )
+    .get();
+  if ((exists?.n ?? 0) === 0) return info;
+  for (const row of db
+    .prepare<[], { INFONAME: string; INFOVALUE: string }>("SELECT INFONAME, INFOVALUE FROM INFOTABLE_V1")
+    .all()) {
+    info.set(row.INFONAME.toLowerCase(), row.INFOVALUE);
+  }
+  return info;
+}
+
+/**
+ * Open the database for writing. Only write mode calls this, once per commit.
+ *
+ * No PRAGMA is changed: journal_mode and page_size are persistent properties
+ * of the file and belong to Money Manager EX. The busy timeout matches the
+ * read side's default.
+ */
+export function openWriter(path: string, options: { busyTimeoutMs?: number } = {}): MmexWriter {
+  assertReadableSqliteFile(path);
+  let db: Database.Database;
+  try {
+    db = new Database(path, { fileMustExist: true, timeout: options.busyTimeoutMs ?? 5000 });
+  } catch (error) {
+    throw new MmexDatabaseError(`Could not open ${basename(path)} for writing: ${(error as Error).message}`);
+  }
+  let closed = false;
+  return {
+    backupTo(destinationPath: string): void {
+      // Exclusive create with owner-only permissions before SQLite writes a
+      // byte; VACUUM INTO then fills the existing empty file.
+      closeSync(openSync(destinationPath, "wx", 0o600));
+      try {
+        db.exec(`VACUUM INTO '${destinationPath.replace(/'/g, "''")}'`);
+      } catch (error) {
+        rmSync(destinationPath, { force: true });
+        throw error;
+      }
+    },
+    transaction<T>(fn: (handle: Database.Database) => T): T {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = fn(db);
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        // After SQLITE_FULL or an I/O error SQLite may already have rolled
+        // back, and a second ROLLBACK would throw and hide the real error.
+        if (db.inTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    close(): void {
+      if (closed) return;
+      closed = true;
+      db.close();
+    },
+  };
 }

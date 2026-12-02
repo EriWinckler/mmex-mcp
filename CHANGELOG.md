@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Asset and share movements are recognized by MMEX's real AS_TRANSFER marker,
+  32702, instead of -998, a value MMEX never writes. Rows left with the marker by
+  older MMEX versions were counted as ordinary spending.
+
 - The schema-version check read `INFOTABLE_V1.DATAVERSION`, which MMEX writes
   as `'3'` and is not the schema version, against an expected `19`. Every real
   database was therefore reported as unverified. It now reads

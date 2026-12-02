@@ -170,20 +170,25 @@ describe("isForeignAsTransfer", () => {
     INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,CATEGID,TRANSDATE,DELETEDTIME,TOTRANSAMOUNT)
     VALUES (1,1,NULL,1,'Withdrawal',10.00,'',1,'2026-01-01','',0),
            (2,1,NULL,1,'Deposit',20.00,'',1,'2026-01-02','',0),
-           (3,1,-998,1,'Withdrawal',40.00,'',1,'2026-01-03','',0),
+           (3,1,32702,1,'Withdrawal',40.00,'',1,'2026-01-03','',0),
+           (6,1,-998,1,'Withdrawal',5.00,'',1,'2026-01-06','',0),
            (4,1,1,1,'Withdrawal',80.00,'',1,'2026-01-04','',0),
            (5,1,2,1,'Transfer',60.00,'',-1,'2026-01-05','',60.00);`;
 
-  it("detects the AS_TRANSFER sentinel", () => {
-    // An earlier version guarded on TOACCOUNTID > 0, which made the negative
-    // sentinel branch unreachable, so asset and share purchases were counted
-    // as ordinary expenses.
+  it("detects MMEX's AS_TRANSFER marker, 32702", () => {
+    // An earlier version used -998, a value MMEX never writes: AS_TRANSFER is
+    // AS_INCOME_EXPENSE (32701) + 1 in src/model/TrxLinkModel.h. Legacy asset
+    // and share rows carrying 32702 were counted as ordinary expenses.
     const h = db(ROWS);
     const hit = h.queryOne<{ f: number }>(
       `SELECT ${isForeignAsTransfer()} f FROM CHECKINGACCOUNT_V1 t WHERE TRANSID = 3`,
     );
+    const old = h.queryOne<{ f: number }>(
+      `SELECT ${isForeignAsTransfer()} f FROM CHECKINGACCOUNT_V1 t WHERE TRANSID = 6`,
+    );
     h.close();
     expect(hit?.f).toBe(1);
+    expect(old?.f).toBe(0); // -998 is not a marker; that row is an ordinary withdrawal
   });
 
   it("detects a row whose TOACCOUNTID is its own account", () => {
@@ -212,9 +217,10 @@ describe("isForeignAsTransfer", () => {
     expect(rows.find((r) => r.TRANSID === 2)?.f).toBe(0);
     for (const r of rows) expect(r.f, `TRANSID ${r.TRANSID}`).not.toBeNull();
 
-    // The natural caller expression keeps the ordinary rows and the transfer,
-    // and drops only the two asset-style rows.
-    expect(kept.map((r) => r.TRANSID)).toEqual([1, 2, 5]);
+    // The natural caller expression keeps the ordinary rows (including the
+    // -998 one, which is not a marker) and the transfer, and drops only the
+    // two asset-style rows.
+    expect(kept.map((r) => r.TRANSID)).toEqual([1, 2, 5, 6]);
   });
 
   it("does not flag a real Transfer", () => {
@@ -232,6 +238,6 @@ describe("isForeignAsTransfer", () => {
       `SELECT COUNT(*) n FROM CHECKINGACCOUNT_V1 t WHERE ${liveRows()} AND NOT (${isForeignAsTransfer()})`,
     );
     h.close();
-    expect(n?.n).toBe(3);
+    expect(n?.n).toBe(4);
   });
 });

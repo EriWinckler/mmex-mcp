@@ -126,11 +126,17 @@ export function accountFlow(alias: string, accountIdSql: string): string {
  * Asset and stock movements that MMEX excludes from income and expense.
  *
  * `is_foreignAsTransfer` (src/model/TrxModel.cpp:120): a row that is NOT a
- * Transfer but carries a TOACCOUNTID pointing at the AS_TRANSFER sentinel or
- * at its own ACCOUNTID. Neither published MMEX report knows about this, so
- * both double-count asset and share purchases as ordinary expenses.
+ * Transfer, whose TOACCOUNTID is positive (`is_foreign`, src/model/TrxModel.cpp:114),
+ * and points either at the AS_TRANSFER marker or at its own ACCOUNTID. Neither
+ * published MMEX report knows about this, so both double-count asset and share
+ * purchases as ordinary expenses.
+ *
+ * AS_TRANSFER is the enum value after AS_INCOME_EXPENSE = 32701
+ * (src/model/TrxLinkModel.h:42-43), so 32702. MMEX 1.9.4 itself now writes the
+ * row's own ACCOUNTID instead (src/dialog/TrxLinkDialog.cpp:551-554); 32702 is
+ * what older versions left in existing databases.
  */
-export const AS_TRANSFER_SENTINEL = -998;
+export const AS_TRANSFER_SENTINEL = 32702;
 
 export function isForeignAsTransfer(alias = "t"): string {
   // IFNULL wraps the whole expression because TOACCOUNTID is NULL on ordinary
@@ -138,13 +144,9 @@ export function isForeignAsTransfer(alias = "t"): string {
   // Without it the expression is NULL rather than false, and a caller writing
   // the natural `WHERE NOT (...)` would filter out every ordinary transaction
   // and report near-zero income and expense.
-  //
-  // There is deliberately no `TOACCOUNTID > 0` guard: the sentinel is negative,
-  // so that condition made the sentinel branch unreachable.
   return `IFNULL(
     ${transCode(alias)} <> 'TRANSFER'
-    AND ${alias}.TOACCOUNTID IS NOT NULL
-    AND ${alias}.TOACCOUNTID <> -1
+    AND ${alias}.TOACCOUNTID > 0
     AND (${alias}.TOACCOUNTID = ${AS_TRANSFER_SENTINEL} OR ${alias}.TOACCOUNTID = ${alias}.ACCOUNTID)
   , 0)`;
 }

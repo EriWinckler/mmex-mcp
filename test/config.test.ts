@@ -13,7 +13,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ConfigError, expandHome, loadConfig, requireDatabasePath } from "../src/config/config.js";
+import {
+  assertWriteCompatible,
+  ConfigError,
+  expandHome,
+  loadConfig,
+  requireDatabasePath,
+} from "../src/config/config.js";
 
 let dir: string;
 const savedEnv: Record<string, string | undefined> = {};
@@ -21,6 +27,7 @@ const ENV_KEYS = [
   "MMEX_MCP_DB",
   "MMEX_MCP_SNAPSHOT",
   "MMEX_MCP_REDACT",
+  "MMEX_MCP_WRITE",
   "MMEX_MCP_LLM_PROVIDER",
   "MMEX_MCP_LLM_MODEL",
 ];
@@ -147,5 +154,61 @@ describe("expandHome", () => {
     expect(expandHome("~/finances.mmb").startsWith("~")).toBe(false);
     expect(expandHome("/absolute/path")).toBe("/absolute/path");
     expect(expandHome("relative/path")).toBe("relative/path");
+  });
+});
+
+describe("write mode", () => {
+  it("is off by default", () => {
+    const { config } = loadConfig({ configPath: writeConfig({}) });
+    expect(config.database.write).toBe(false);
+  });
+
+  it("is enabled by the flag override", () => {
+    const { config } = loadConfig({ configPath: writeConfig({}), write: true });
+    expect(config.database.write).toBe(true);
+  });
+
+  it("parses MMEX_MCP_WRITE strictly", () => {
+    const path = writeConfig({});
+    for (const [value, expected] of [
+      ["1", true],
+      ["TRUE", true],
+      ["0", false],
+      ["false", false],
+      ["", false],
+    ] as const) {
+      process.env.MMEX_MCP_WRITE = value;
+      expect(loadConfig({ configPath: path }).config.database.write, value).toBe(expected);
+    }
+    process.env.MMEX_MCP_WRITE = "yes";
+    expect(() => loadConfig({ configPath: path })).toThrow(/MMEX_MCP_WRITE must be/);
+  });
+
+  it("can never be enabled from a config file", () => {
+    // The working directory's config file is discovered first, so honoring this
+    // key would let any folder turn on writes to the user's finances.
+    const path = writeConfig({ database: { write: true } });
+    expect(() => loadConfig({ configPath: path })).toThrow(/only be enabled with --write or MMEX_MCP_WRITE/);
+  });
+
+  it("rejects unknown database keys instead of ignoring them", () => {
+    const path = writeConfig({ database: { snapshott: true } });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+  });
+
+  it("refuses --write with snapshot or redact, wherever they were set", () => {
+    process.env.MMEX_MCP_REDACT = "1";
+    const viaEnv = loadConfig({ configPath: writeConfig({}), write: true }).config;
+    expect(() => assertWriteCompatible(viaEnv)).toThrow(/--redact/);
+
+    delete process.env.MMEX_MCP_REDACT;
+    const viaFile = loadConfig({
+      configPath: writeConfig({ database: { snapshot: true } }),
+      write: true,
+    }).config;
+    expect(() => assertWriteCompatible(viaFile)).toThrow(/--snapshot/);
+
+    const plain = loadConfig({ configPath: writeConfig({}), write: true }).config;
+    expect(() => assertWriteCompatible(plain)).not.toThrow();
   });
 });

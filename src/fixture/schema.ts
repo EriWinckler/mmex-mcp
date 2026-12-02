@@ -161,6 +161,31 @@ export const MMEX_SCHEMA_DDL: readonly string[] = [
    , UNIQUE(REFTYPE, REFID, TAGID))`,
 ];
 
+/**
+ * Tables that link a transaction to a stock or an asset.
+ *
+ * Kept out of MMEX_SCHEMA_DDL on purpose: the generated fixture must stay
+ * byte-identical across releases (CI compares two runs with `cmp`), and nothing
+ * in it is linked. Tests that exercise the write mode's linked-transaction
+ * guard create these explicitly. Column names follow MMEX 1.9.4
+ * (TRANSLINK_V1 and SHAREINFO_V1, both keyed by CHECKINGACCOUNTID = TRANSID).
+ */
+export const MMEX_LINK_TABLES_DDL: readonly string[] = [
+  `CREATE TABLE TRANSLINK_V1(
+     TRANSLINKID integer NOT NULL primary key
+   , CHECKINGACCOUNTID integer NOT NULL
+   , LINKTYPE TEXT NOT NULL
+   , LINKRECORDID integer NOT NULL)`,
+
+  `CREATE TABLE SHAREINFO_V1(
+     SHAREINFOID integer NOT NULL primary key
+   , CHECKINGACCOUNTID integer NOT NULL
+   , SHARENUMBER numeric
+   , SHAREPRICE numeric
+   , SHARECOMMISSION numeric
+   , SHARELOT TEXT)`,
+];
+
 /** Indexes MMEX itself creates. Present so query plans in the fixture match reality. */
 export const MMEX_SCHEMA_INDEXES: readonly string[] = [
   "CREATE INDEX IDX_CHECKINGACCOUNT_ACCOUNT ON CHECKINGACCOUNT_V1(ACCOUNTID)",

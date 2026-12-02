@@ -73,7 +73,9 @@ unexecutable.
    not prose.
 3. Declare **`annotations`**: `readOnlyHint: true`, `destructiveHint: false`,
    `openWorldHint: false`. Tests iterate every registered tool and assert these,
-   so a tool without them fails the build.
+   so a tool without them fails the build. The only exception is
+   `mmex_commit_changes`, the single tool that writes; anything else that
+   changes the database belongs in `src/write/` behind it, never in a new tool.
 4. **Put no financial logic in the tool.** Call into `src/semantics/`. Keeping
    the rules in one place is what makes them auditable.
 5. Return **bounded aggregates** with a `truncated` flag and a drill-down path.

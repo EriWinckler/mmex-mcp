@@ -1,10 +1,18 @@
 # mmex-mcp
 
-A read-only [Model Context Protocol](https://modelcontextprotocol.io) server for
-[Money Manager EX](https://moneymanagerex.org). Point it at your `.mmb` file and
-ask an assistant about your finances.
+**TL;DR.** Point this [Model Context Protocol](https://modelcontextprotocol.io)
+server at your [Money Manager EX](https://moneymanagerex.org) `.mmb` file and an
+assistant can answer questions about your finances. It is read-only by default.
+Start it with `--write` and the assistant can also record transactions from your
+statements and invoices: always through a preview you approve, never while Money
+Manager EX has the file open, and with a backup before every commit. It never
+opens a network socket.
 
-It never writes to your database and never opens a network socket.
+A Model Context Protocol server for Money Manager EX. Point it at your `.mmb`
+file and ask an assistant about your finances, or, with `--write`, have it enter
+them.
+
+Without `--write` it never writes to your database. It never opens a network socket.
 
 ## Install
 
@@ -40,10 +48,12 @@ of transactions. Remove it with `claude mcp remove mmex-demo`.
 --config <file>  Config file (default ./mmex-mcp.config.json, then ~/.config/mmex-mcp/config.json)
 --snapshot       Read a temporary copy, for when Money Manager EX is running and holding the file
 --redact         Replace payee, account and category names with stable placeholders; amounts unchanged
+--write          Enable write mode (see below). Not combinable with --snapshot or --redact
 ```
 
-Environment equivalents: `MMEX_MCP_DB`, `MMEX_MCP_SNAPSHOT`, `MMEX_MCP_REDACT`.
-Flags beat environment beats config file. Set `MMEX_MCP_LOG=debug` for
+Environment equivalents: `MMEX_MCP_DB`, `MMEX_MCP_SNAPSHOT`, `MMEX_MCP_REDACT`,
+`MMEX_MCP_WRITE` (`1`/`true`). Write mode can never be turned on from a config
+file. Flags beat environment beats config file. Set `MMEX_MCP_LOG=debug` for
 diagnostics on stderr.
 
 Full details in [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md).
@@ -57,16 +67,67 @@ Full details in [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md).
 | `mmex_income_vs_expense` | Am I saving? Income, expense and net per month, quarter or year |
 | `mmex_transactions` | Which transactions make up that total? Paged, filterable, newest first |
 | `mmex_categories` | The category tree, for turning a name into an id |
-| `mmex_database_info` | What is in this database, and is the server actually read-only |
+| `mmex_database_info` | What is in this database, is the server actually read-only, and is write mode on |
+
+With `--write`, three more:
+
+| Tool | Does |
+|---|---|
+| `mmex_prepare_changes` | Validates a batch of changes and returns a preview. Writes nothing |
+| `mmex_commit_changes` | Writes a previewed batch, exactly as previewed, in one transaction |
+| `mmex_payees` | Lists payees and the category MMEX remembers for each, to match statement lines |
 
 Every tool returns exact decimal amounts in your base currency, plus a `basis`
 block saying how the figure was produced: which rate date was used, and what was
 excluded. When a number disagrees with a Money Manager EX report, that block
 plus [docs/CONFORMANCE.md](docs/CONFORMANCE.md) is the explanation.
 
+## Write mode
+
+Started with `--write`, the server can record what you hand the assistant:
+bank and card statements, invoices, corrections.
+
+1. The assistant calls `mmex_prepare_changes` with the whole batch. Operations:
+   add a withdrawal, deposit or transfer (optionally split across categories),
+   edit a transaction, move one to MMEX's trash, and create accounts,
+   categories and payees. Accounts, payees and categories are named, not
+   numbered; amounts are decimal strings in the account's currency.
+2. You get a preview: every operation and any problem with it, new payees,
+   categories and accounts, possible duplicates of transactions already in the
+   database, balances before and after, and the side effects MMEX itself would
+   have (a payee's remembered category, an account's opening date moving back
+   for an older transaction).
+3. Only when you approve does the assistant call `mmex_commit_changes`.
+
+What a commit guarantees:
+
+- **Nothing is written while Money Manager EX has the file open.** MMEX keeps
+  every table in memory and does not reload, so it would not see the change
+  and could overwrite it. MMEX marks an open file in the database itself
+  (`ISUSED`), and the commit refuses while that is set. Quit MMEX first. If
+  MMEX crashed with the file open, open it in MMEX once and quit normally.
+- **Exactly what you approved, or nothing.** The batch is validated again
+  inside one locked transaction and must match the preview; if anything
+  changed in between, or the preview is older than 30 minutes, it is refused
+  and you prepare again. A failure part-way rolls the whole batch back.
+- **A backup first.** Before every commit the database is copied to
+  `mmex-mcp-backups/` next to it (owner-only permissions, newest 30 kept).
+- **Rows as MMEX writes them.** Ids, dates, empty values and the -1 markers
+  follow Money Manager EX 1.9.4's own source, cited in `src/write/rows.ts`, so
+  MMEX treats them as its own. Only schema version 21 (MMEX 1.9.2 to 1.9.4) is
+  written to.
+- **Refused outright:** dates inside a locked statement period (on either side
+  of a transfer), stock or asset transactions, closed and share accounts,
+  amounts with more decimals than the currency has (never rounded), and
+  probable duplicates you have not confirmed.
+
+Deleting moves a transaction to MMEX's trash; MMEX empties its trash after its
+own retention period (30 days by default) the next time it opens the file.
+Writing while MMEX is open is not supported; see the roadmap.
+
 ## Status
 
-Early, but usable. The foundation and the six analytics tools are built and tested; the answer-accuracy suite and encrypted `.emb` support are planned.
+Early, but usable. The foundation, the six analytics tools and opt-in write mode are built and tested; the answer-accuracy suite and encrypted `.emb` support are planned.
 
 | | |
 |---|---|
@@ -76,10 +137,11 @@ Early, but usable. The foundation and the six analytics tools are built and test
 | Synthetic database generator | Done |
 | MCP server, Claude Code integration, configuration | Done |
 | Six tools: spending, balances, income vs expense, transactions, categories, database info | Done |
+| Opt-in write mode: preview, commit, guards, backups | Done |
 | Answer-accuracy regression suite | Planned |
-| Encrypted `.emb` support, optional write mode | Planned |
+| Encrypted `.emb` support | Planned |
 
-180 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
+229 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
 
 ## Why the queries are not obvious
 
@@ -123,8 +185,10 @@ to "why does your number differ from my report".
 
 ## Safety
 
-- **Read-only**, enforced by `readonly: true` at the SQLite handle and
-  `PRAGMA query_only = ON` at the SQL layer.
+- **Read-only by default**, enforced by `readonly: true` at the SQLite handle
+  and `PRAGMA query_only = ON` at the SQL layer. In write mode that connection
+  stays read-only; a commit opens a separate one for the duration of one
+  transaction, and only `mmex_commit_changes` ever does.
 - `mmex_database_info` reports the live posture by attempting a write
   (`DELETE ... WHERE 1 = 0`, a no-op even if permitted) and returning the SQLite
   error code that refused it.
@@ -136,6 +200,8 @@ to "why does your number differ from my report".
   against a raw query is that it gives wrong answers, which is what the semantic
   layer and the conformance document are for.
 - `--redact` for screen sharing; `--snapshot` to avoid touching a live file.
+- Write mode is enabled only by `--write` or `MMEX_MCP_WRITE`, never by a config
+  file, which could be picked up from whatever folder the client starts in.
 - API keys are read only from named environment variables, never from a config
   file; an inline key is rejected with an error.
 - `.gitignore` refuses `*.mmb` and `*.emb`.
@@ -164,7 +230,9 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
   questions against raw SQL is the control, showing which semantic rules are
   load-bearing.
 - Encrypted `.emb` (SQLCipher) support.
-- Optional write mode behind a flag, with dry-run and backup.
+- Writing while Money Manager EX is open. This needs MMEX itself to notice and
+  reload changes made by another program, so it is a conversation with the
+  MMEX project rather than something this server can do alone.
 
 ## Related
 

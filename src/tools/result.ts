@@ -176,7 +176,10 @@ export function clampLimit(requested: number | undefined, fallback: number, max:
   return Math.max(1, Math.min(Math.trunc(requested), max));
 }
 
-/** Annotations every tool in this server carries. Read-only, local, side-effect free. */
+/**
+ * Annotations every tool carries except mmex_commit_changes, the only one that
+ * writes (and only exists with --write). Read-only, local, side-effect free.
+ */
 export const READ_ONLY_TOOL = {
   readOnlyHint: true,
   destructiveHint: false,

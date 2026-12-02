@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Added
+
+- Opt-in write mode, enabled only by `--write` or `MMEX_MCP_WRITE=1`, never by a
+  config file. Three tools appear with it: `mmex_prepare_changes` validates a
+  batch and returns a preview without writing; `mmex_commit_changes` writes
+  exactly that preview in one transaction; `mmex_payees` lists payees with their
+  remembered category. Operations: add withdrawals, deposits and transfers
+  (optionally split), edit, move to MMEX's trash, and create accounts,
+  categories and payees.
+- Every commit backs the database up first (`mmex-mcp-backups/` beside it,
+  0600, newest 30 kept) and refuses, writing nothing, while Money Manager EX has
+  the file open, on a schema other than 21, when the database changed since the
+  preview or the preview expired, inside locked statement periods, for stock and
+  asset transactions, closed and share accounts, amounts with too many decimals,
+  and unconfirmed probable duplicates.
+- Rows are written as Money Manager EX 1.9.4 writes them (ids, date formats,
+  empty values, -1 markers, split parents, payee category memory, opening dates),
+  each rule cited to the MMEX source.
 
 - Read-only MCP server over Money Manager EX databases, speaking stdio.
 - `mmex_database_info` tool reporting schema version, base currency, date range,
@@ -37,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `mmex_database_info` reports `safety.writeMode`.
+- The currency and category caches are rebuilt when the database file changes,
+  so a category or account added while the server runs (by write mode or by
+  Money Manager EX) is visible without a restart.
+- The `database` section of a config file is now strict: an unknown key is an
+  error instead of being ignored, and `database.write` is refused outright.
 - The semantics now cite the Money Manager EX 1.9.4 release rather than its
   RC1. Nothing in `src/` changed between the two, so no rule changed.
 

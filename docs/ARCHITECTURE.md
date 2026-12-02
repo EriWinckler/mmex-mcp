@@ -14,11 +14,14 @@ src/
                config, wire, connect. No logic.
   config/      Flags > environment > config file > defaults. Rejects inline
                API keys outright.
-  db/          The read-only connection. The only place that opens the file.
+  db/          The read-only connection, and write mode's short-lived writer.
+               The only place that opens the file.
   money/       Integer minor units. The only place that does arithmetic on
                amounts.
   semantics/   MMEX's financial rules, cited to the application's C++ source.
                The heart of the project.
+  write/       Write mode: input schema, MMEX row encodings, live guards,
+               preview, commit, backups. Nothing here runs without --write.
   tools/       MCP tool definitions. Each declares an outputSchema and
                annotations. Thin: call semantics, shape the result.
   server/      Builds the McpServer and registers tools. Split from bin/ so
@@ -45,6 +48,17 @@ server/server.ts  registers tools, each with an outputSchema
     │
     ▼
 tools/*.ts ──> semantics/*.ts ──> SQL ──> money/ ──> structuredContent
+```
+
+A commit (write mode only):
+
+```
+mmex_prepare_changes ──> write/plan.ts (resolve, validate, preview + hash) ──> PreviewStore
+mmex_commit_changes  ──> write/commit.ts:
+    checks on the read handle (preview valid, ISUSED, schema 21, data_version)
+    ──> openWriter ──> VACUUM INTO backup (outside any transaction)
+    ──> BEGIN IMMEDIATE ──> checks again + plan re-run, hash must match
+    ──> write rows (write/rows.ts encodings) ──> COMMIT ──> caches rebuilt
 ```
 
 ## The five layers, and why each exists
@@ -134,7 +148,9 @@ Every tool declares:
 
 - an **`outputSchema`**, so results arrive as `structuredContent` rather than
   prose the model has to re-parse;
-- **`annotations`** marking it `readOnlyHint`, non-destructive, closed-world.
+- **`annotations`** marking it `readOnlyHint`, non-destructive, closed-world;
+  the single exception is `mmex_commit_changes`, which is destructive and only
+  registered with `--write`.
 
 Both are asserted by tests that iterate every registered tool, so a new tool
 cannot ship without them.
@@ -165,7 +181,8 @@ handle is planted, so a naive implementation produces visibly wrong answers.
 | TypeScript on the official SDK | Tier 1 SDK, `npx` distribution, largest MCP ecosystem | Not the fastest language for the data work |
 | `better-sqlite3` over `node:sqlite` | Stable today, prebuilt binaries, no experimental-feature warning on startup | A native dependency; revisit when `node:sqlite` is stable |
 | Integer minor units in `number` | Exact for the domain, and readable | Would need `bigint` past 2^53 minor units, which no personal database reaches |
-| Read-only in v1 | Write access to a finance database means locking, integrity and backup concerns, for a tool whose job is answering questions | Cannot categorize or correct transactions |
+| Read-only by default; writes opt-in (0.2) | Write access to a finance database means locking, integrity and backup concerns, so it is a flag, never a config key, and every write goes through a preview the user approves, a backup, and checks repeated inside one locked transaction | Refuses while MMEX has the file open, because MMEX caches every table and never reloads |
+| Write rows exactly as MMEX 1.9.4 does | MMEX never repairs or re-checks rows on open, so any difference (ids, date format, NULL vs '', -1 markers) would persist and be mishandled | Every encoding is tied to one MMEX version's source; schema versions other than 21 are refused for writing |
 | Aggregate-first tools | Row dumps blow the context window and push arithmetic onto the model | Some questions need a drill-down round trip |
 | Conform to the app, not the reports | The reports contradict each other and contain two bugs | Numbers differ from MMEX's own reports, hence CONFORMANCE.md |
 | Hand-rolled argument parsing | Keeps the dependency tree auditable, which is part of the safety claim | A little more code |

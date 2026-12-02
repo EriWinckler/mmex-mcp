@@ -24,6 +24,10 @@ import { log } from "../log/logger.js";
  * somehow obtained a writable handle. Both are asserted by tests: a write
  * through this module fails with SQLITE_READONLY.
  *
+ * Write mode's writer (`openWriter`, below) lives here too, so this stays the
+ * only module that opens the file. It is used only by mmex_commit_changes, for
+ * one transaction, and never replaces the read-only handle.
+ *
  * This module opens no sockets and performs no network access. Nothing else
  * in the server does either, which is what makes the "your financial data
  * never leaves the machine" claim checkable rather than a promise.

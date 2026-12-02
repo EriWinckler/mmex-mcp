@@ -209,6 +209,9 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
       },
     },
     (args) => {
+      // Computed before the commit: nothing that runs after COMMIT may turn a
+      // landed commit into a reported failure.
+      const basisPayload = accountCurrencyBasis(context);
       const result = commitPreview(commitContext, args.previewId);
       const changed =
         result.addedTransactionIds.length +
@@ -226,7 +229,7 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
           balances: balancesPayload(result.balances),
           warnings: [...result.warnings],
           page: page({ returned: changed, limit: MAX_OPERATIONS, offset: 0, totalMatching: changed }),
-          basis: accountCurrencyBasis(context),
+          basis: basisPayload,
         },
         `Committed: ${result.addedTransactionIds.length} added, ${result.editedTransactionIds.length} edited, ` +
           `${result.deletedTransactionIds.length} moved to trash. Backup ${result.backup}.` +

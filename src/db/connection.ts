@@ -94,6 +94,17 @@ export interface ReadOnlyProof {
   readonly writeRejectedWith: string | null;
 }
 
+export interface FileIdentity {
+  readonly dev: number;
+  readonly ino: number;
+}
+
+/** Identity of whatever file is at `path` right now. Throws if there is none. */
+export function fileIdentityOf(path: string): FileIdentity {
+  const stat = statSync(path);
+  return { dev: stat.dev, ino: stat.ino };
+}
+
 export interface SchemaCompatibility {
   readonly version: string | null;
   readonly verified: boolean;
@@ -109,6 +120,13 @@ export interface MmexDatabase {
   readonly info: ReadonlyMap<string, string>;
   /** Whether this database's schema version is one the semantics were verified against. */
   readonly schema: SchemaCompatibility;
+  /**
+   * Device and inode of the file this handle opened. A path can be pointed at a
+   * different file later (a restored backup, a sync client, a copy over it)
+   * while this handle keeps reading the old one; write mode compares this with
+   * the path before writing, so it never checks one file and writes another.
+   */
+  readonly fileIdentity: FileIdentity;
   /**
    * Prove the read-only posture by attempting a write and reporting how
    * SQLite refused it. The probe is `DELETE ... WHERE 1 = 0`, which changes
@@ -267,6 +285,7 @@ export function openReadOnly(path: string, options: OpenOptions = {}): MmexDatab
     }
   }
 
+  const fileIdentity = fileIdentityOf(openedPath);
   let db: Database.Database;
   try {
     db = new Database(openedPath, { readonly: true, fileMustExist: true });
@@ -324,6 +343,7 @@ export function openReadOnly(path: string, options: OpenOptions = {}): MmexDatab
     sourcePath: path,
     info,
     schema,
+    fileIdentity,
     verifyReadOnly(): ReadOnlyProof {
       const pragma = db.pragma("query_only") as Array<{ query_only: number }>;
       let writeRejectedWith: string | null = null;

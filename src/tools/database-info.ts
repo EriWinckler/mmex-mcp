@@ -152,8 +152,8 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext, 
               `${structuredContent.contents.accounts} accounts, ` +
               `${structuredContent.contents.liveTransactions} transactions ` +
               `(${structuredContent.contents.earliestDate ?? "?"} to ${structuredContent.contents.latestDate ?? "?"}), ` +
-              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}, ` +
-              `write mode: ${writeMode ? "on" : "off"}`,
+              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}` +
+              (writeMode ? ", write mode: on" : ""),
           },
         ],
         structuredContent,

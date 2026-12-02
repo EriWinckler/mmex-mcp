@@ -9,7 +9,16 @@
  but WITHOUT ANY WARRANTY; without even the implied warranty of
  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
  ********************************************************/
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -859,5 +868,154 @@ describe("over MCP", () => {
     expect((listed.structuredContent as { transactions: unknown[] }).transactions).toHaveLength(4);
     await client.close();
     db.close();
+  });
+});
+
+describe("review findings (2026-12-02)", () => {
+  it.skipIf(process.platform === "win32")(
+    "refuses when the file was replaced at the same path (validated one file, would write another)",
+    () => {
+      const path = makeDb("INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('ISUSED', 'FALSE');");
+      const h = harness(path);
+      const { id } = h.prepare([statement[0] as Operation]);
+      // A sync client or a restored backup swaps a different file in; this one is open in MMEX.
+      const other = `${path}.incoming`;
+      copyFileSync(path, other);
+      raw(other, "UPDATE INFOTABLE_V1 SET INFOVALUE = 'TRUE' WHERE INFONAME = 'ISUSED'");
+      renameSync(other, path);
+      expectRefusal(path, "DB_REPLACED", () => h.commit(id));
+      h.close();
+    },
+  );
+
+  it("never puts the database path in an error", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { id } = h.prepare([statement[0] as Operation]);
+    renameSync(path, `${path}.moved`);
+    let message = "";
+    try {
+      h.commit(id);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    h.close();
+    expect(message).toMatch(/^DB_/);
+    expect(message).not.toContain(join(path, ".."));
+  });
+
+  it("keeps an edited transaction's untouched account, payee and category by id, not by name", () => {
+    // MMEX lets a user pick '-' as the category delimiter; then "Self-care" (a
+    // root) and "Self" > "care" have the same path text.
+    const path = makeDb(`
+      INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('CATEG_DELIMITER', '-');
+      INSERT INTO CATEGORY_V1 (CATEGID, CATEGNAME, ACTIVE, PARENTID) VALUES (30,'Self-care',1,-1), (31,'Self',1,-1), (32,'care',1,31);
+      INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, FAVORITEACCT, CURRENCYID, INITIALBAL, INITIALDATE, STATEMENTLOCKED, STATEMENTDATE)
+        VALUES (8,'Wallet','Cash','Open','TRUE',1,0,'2026-01-01',0,''), (9,'Wallet ','Cash','Open','TRUE',1,0,'2026-01-01',0,'');
+      INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+          CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+        (40,8,-1,1,'Withdrawal',9.00,'','','',30,'2026-02-20T12:00:00','2026-02-20T15:00:00','',-1,9.00,-1);
+    `);
+    const h = harness(path);
+    const { preview, id } = h.prepare([
+      { op: "edit_transaction", transactionId: 40, set: { notes: "massage" } },
+    ]);
+    expect(preview.operations[0]?.problems).toEqual([]);
+    h.commit(id);
+    h.close();
+    expect(
+      rows(path, "SELECT ACCOUNTID, CATEGID, PAYEEID, NOTES FROM CHECKINGACCOUNT_V1 WHERE TRANSID = 40"),
+    ).toEqual([{ ACCOUNTID: 8, CATEGID: 30, PAYEEID: 1, NOTES: "massage" }]);
+  });
+});
+
+describe("checks repeated inside the write transaction", () => {
+  it.each([
+    [
+      "MMEX opens the file",
+      "UPDATE INFOTABLE_V1 SET INFOVALUE = 'TRUE' WHERE INFONAME = 'ISUSED'",
+      "MMEX_OPEN",
+    ],
+    ["a row changes", "UPDATE CHECKINGACCOUNT_V1 SET NOTES = 'x' WHERE TRANSID = 10", "STALE_PREVIEW"],
+    ["the schema is upgraded", "PRAGMA user_version = 22", "SCHEMA_UNVERIFIED"],
+  ])("refuses when %s between the backup and the transaction", (_what, sql, code) => {
+    const path = makeDb("INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('ISUSED', 'FALSE');");
+    const h = harness(path);
+    const { id } = h.prepare(statement);
+    let afterChange: Buffer | undefined;
+    expect(() =>
+      h.commit(id, {
+        afterBackup: () => {
+          raw(path, sql);
+          afterChange = readFileSync(path);
+        },
+      }),
+    ).toThrow(new RegExp(`^${code}:`));
+    h.close();
+    expect(afterChange !== undefined && readFileSync(path).equals(afterChange)).toBe(true);
+    expect(backups(path)).toHaveLength(1);
+  });
+});
+
+describe("more guards", () => {
+  it("refuses transactions linked through SHAREINFO_V1 or the legacy TOACCOUNTID marker", () => {
+    const path = makeDb(`
+      INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+          CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+        (14,1,-1,1,'Withdrawal',8.00,'','','',2,'2026-02-15T12:00:00','','',-1,8.00,-1),
+        (15,1,1,1,'Withdrawal',9.00,'','','',2,'2026-02-16T12:00:00','','',-1,9.00,-1);
+      INSERT INTO SHAREINFO_V1 (SHAREINFOID, CHECKINGACCOUNTID, SHARENUMBER, SHAREPRICE, SHARECOMMISSION, SHARELOT) VALUES (1,14,1,8,0,'');
+    `);
+    const h = harness(path);
+    const codes = (op: Operation) => h.prepare([op]).preview.operations[0]?.problems.map((p) => p.code);
+    expect(codes({ op: "delete_transaction", transactionId: 14 })).toEqual(["LINKED_TRANSACTION"]);
+    expect(codes({ op: "edit_transaction", transactionId: 15, set: { notes: "x" } })).toEqual([
+      "LINKED_TRANSACTION",
+    ]);
+    h.close();
+  });
+
+  it("refuses splits that do not add up, or add up to nothing", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const codes = (op: Operation) => h.prepare([op]).preview.operations[0]?.problems.map((p) => p.code);
+    const base = {
+      op: "add_transaction",
+      type: "withdrawal",
+      account: "Checking",
+      date: "2026-03-01",
+      payee: "Market",
+    } as const;
+    expect(
+      codes({
+        ...base,
+        amount: "50.00",
+        splits: [
+          { category: "Food", amount: "20" },
+          { category: "Food:Groceries", amount: "20" },
+        ],
+      }),
+    ).toEqual(["SPLIT_MISMATCH"]);
+    expect(
+      codes({
+        ...base,
+        splits: [
+          { category: "Food", amount: "5" },
+          { category: "Food:Groceries", amount: "-5" },
+        ],
+      }),
+    ).toEqual(["INVALID_AMOUNT"]);
+    h.close();
+  });
+
+  it("refuses two operations on the same transaction in one batch", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { preview } = h.prepare([
+      { op: "edit_transaction", transactionId: 10, set: { notes: "a" } },
+      { op: "delete_transaction", transactionId: 10 },
+    ]);
+    h.close();
+    expect(preview.operations.map((o) => o.problems.map((p) => p.code))).toEqual([[], ["DUPLICATE_TARGET"]]);
   });
 });

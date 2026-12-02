@@ -25,7 +25,9 @@ export type WriteErrorCode =
   | "STALE_PREVIEW"
   | "NOT_COMMITTABLE"
   | "BACKUP_FAILED"
-  | "DB_BUSY";
+  | "DB_BUSY"
+  | "DB_REPLACED"
+  | "DB_UNAVAILABLE";
 
 export class WriteError extends Error {
   override readonly name = "WriteError";

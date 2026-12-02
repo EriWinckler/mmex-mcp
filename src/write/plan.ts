@@ -149,7 +149,9 @@ export interface Caches {
  * as different ones. toLowerCase() would merge names the database keeps apart.
  */
 export function fold(name: string): string {
-  return name.trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+  // No trim: NOCASE does not trim either, so "Wallet" and "Wallet " are two
+  // rows MMEX allows. Names coming from the tool input are trimmed by its schema.
+  return name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 function refKey(ref: Ref): string {
@@ -207,6 +209,18 @@ interface TransactionInput {
   readonly number: string | undefined;
   readonly notes: string | undefined;
   readonly status: StatusKey | undefined;
+  /**
+   * Edits only: the stored ids of fields the edit does not change. They are
+   * kept as ids, never turned into a name and looked up again: two different
+   * rows can share a name once trimmed (NOCASE allows "Wallet" and "Wallet "),
+   * and with a user-chosen category delimiter a root "Self-care" and "Self" >
+   * "care" print the same path.
+   */
+  readonly accountId?: number;
+  readonly toAccountId?: number;
+  readonly payeeId?: number;
+  readonly categoryId?: number;
+  readonly storedSplits?: readonly { categoryId: number | null; amount: number; notes: string }[];
 }
 
 const CODE_OF = {
@@ -273,6 +287,10 @@ export function prepareChanges(
       active: node.active,
     });
   }
+  const categoriesById = new Map<number, VirtualCategory>();
+  for (const category of categories.values()) {
+    if ("existing" in category.ref) categoriesById.set(category.ref.existing, category);
+  }
   const splitPath = (path: string): string[] => {
     const separators = tree.delimiter === ":" ? [":"] : [tree.delimiter, ":"];
     let parts = [path];
@@ -324,9 +342,20 @@ export function prepareChanges(
     const before = report.length;
     const isTransfer = input.code === TRANSCODE.transfer;
 
-    const account = input.account === undefined ? undefined : accounts.get(fold(input.account));
+    const account =
+      input.accountId !== undefined
+        ? accountsById.get(input.accountId)
+        : input.account === undefined
+          ? undefined
+          : accounts.get(fold(input.account));
     if (account === undefined) {
-      report.push({ code: "UNKNOWN_ACCOUNT", message: `No account named "${input.account ?? ""}".` });
+      report.push({
+        code: "UNKNOWN_ACCOUNT",
+        message:
+          input.accountId !== undefined
+            ? `The transaction's account ${input.accountId} no longer exists.`
+            : `No account named "${input.account ?? ""}".`,
+      });
     } else if (account.row !== null) {
       const why = accountNotWritable(account.row);
       if (why !== null)
@@ -335,11 +364,22 @@ export function prepareChanges(
 
     let toAccount: VirtualAccount | undefined;
     if (isTransfer) {
-      toAccount = input.toAccount === undefined ? undefined : accounts.get(fold(input.toAccount));
-      if (input.toAccount === undefined) {
+      toAccount =
+        input.toAccountId !== undefined
+          ? accountsById.get(input.toAccountId)
+          : input.toAccount === undefined
+            ? undefined
+            : accounts.get(fold(input.toAccount));
+      if (input.toAccount === undefined && input.toAccountId === undefined) {
         report.push({ code: "MISSING_FIELD", message: "A transfer needs toAccount." });
       } else if (toAccount === undefined) {
-        report.push({ code: "UNKNOWN_ACCOUNT", message: `No account named "${input.toAccount}".` });
+        report.push({
+          code: "UNKNOWN_ACCOUNT",
+          message:
+            input.toAccountId !== undefined
+              ? `The transaction's destination account ${input.toAccountId} no longer exists.`
+              : `No account named "${input.toAccount}".`,
+        });
       } else if (account !== undefined && refKey(toAccount.ref) === refKey(account.ref)) {
         // MMEX's dialog requires a different account (src/dialog/TrxDialog.cpp:878-886).
         report.push({ code: "SAME_ACCOUNT", message: "A transfer must go to a different account." });
@@ -359,7 +399,7 @@ export function prepareChanges(
       if (input.toAccount !== undefined || input.toAmount !== undefined) {
         report.push({ code: "NOT_ALLOWED", message: "toAccount and toAmount are only for transfers." });
       }
-      if (input.payee === undefined) {
+      if (input.payee === undefined && input.payeeId === undefined) {
         // MMEX rejects an empty payee on withdrawals and deposits (src/dialog/TrxDialog.cpp:832-837).
         report.push({ code: "MISSING_FIELD", message: "A withdrawal or deposit needs a payee." });
       }
@@ -370,12 +410,22 @@ export function prepareChanges(
       report.push({ code: "INVALID_DATE", message: `"${date ?? ""}" is not a real calendar date.` });
     }
 
-    const hasSplits = input.splits !== undefined && input.splits.length > 0;
+    const hasSplits =
+      (input.splits !== undefined && input.splits.length > 0) ||
+      (input.storedSplits !== undefined && input.storedSplits.length > 0);
     let category: VirtualCategory | undefined;
     if (hasSplits && input.category !== undefined) {
       report.push({ code: "NOT_ALLOWED", message: "Give either a category or splits, not both." });
     } else if (!hasSplits) {
-      if (input.category === undefined) {
+      if (input.categoryId !== undefined) {
+        category = categoriesById.get(input.categoryId);
+        if (category === undefined) {
+          report.push({
+            code: "UNKNOWN_CATEGORY",
+            message: `The transaction's category ${input.categoryId} is not in the category tree; set category.`,
+          });
+        }
+      } else if (input.category === undefined) {
         // Every non-split transaction needs a category, transfers included
         // (src/dialog/TrxDialog.cpp:819-829).
         report.push({ code: "MISSING_FIELD", message: "A category is required (or splits)." });
@@ -396,6 +446,21 @@ export function prepareChanges(
       try {
         if (hasSplits) {
           let total = 0;
+          for (const part of input.storedSplits ?? []) {
+            // Unchanged parts keep their category id; the amount is recovered
+            // at the account's precision.
+            const value = recoverMinor(part.amount, account.places);
+            const partCategory = part.categoryId !== null ? categoriesById.get(part.categoryId) : undefined;
+            if (partCategory === undefined) {
+              report.push({
+                code: "UNKNOWN_CATEGORY",
+                message: `A split part's category ${part.categoryId ?? "(none)"} is not in the category tree; give splits.`,
+              });
+            } else {
+              splits.push({ category: partCategory.ref, amount: value, notes: part.notes });
+            }
+            total += value.units;
+          }
           for (const part of input.splits ?? []) {
             const value = parseDecimal(part.amount, account.places, { allowNegative: true });
             if (value.units === 0) {
@@ -461,7 +526,17 @@ export function prepareChanges(
     }
 
     let payee: VirtualPayee | undefined;
-    if (!isTransfer && input.payee !== undefined) payee = existingPayeeAllowed(input.payee);
+    if (!isTransfer && input.payeeId !== undefined) {
+      payee = payeesById.get(input.payeeId);
+      if (payee === undefined) {
+        report.push({
+          code: "UNKNOWN_PAYEE",
+          message: `The transaction's payee ${input.payeeId} no longer exists; set payee.`,
+        });
+      }
+    } else if (!isTransfer && input.payee !== undefined) {
+      payee = existingPayeeAllowed(input.payee);
+    }
 
     if (
       date !== undefined &&
@@ -517,7 +592,12 @@ export function prepareChanges(
       addDelta(lookupRef(t.toAccount), sign * t.toAmount.units);
   };
   const lookupRef = (ref: Ref): VirtualAccount => {
-    for (const account of accounts.values()) if (refKey(account.ref) === refKey(ref)) return account;
+    if ("existing" in ref) {
+      const found = accountsById.get(ref.existing);
+      if (found !== undefined) return found;
+    } else {
+      for (const account of accounts.values()) if (refKey(account.ref) === refKey(ref)) return account;
+    }
     throw new Error("internal: unresolved account reference");
   };
 
@@ -851,21 +931,12 @@ export function prepareChanges(
           });
           break;
         }
-        const nameOfCategory = (id: number | null): string | undefined =>
-          id !== null && id > 0 ? tree.get(id)?.fullName : undefined;
-        const nextSplits: readonly SplitInput[] | undefined =
-          set.splits === null
-            ? undefined
-            : (set.splits ??
-              (storedSplits.length > 0
-                ? storedSplits.map((s) => ({
-                    category: nameOfCategory(s.CATEGID) ?? `(unknown category ${s.CATEGID})`,
-                    amount: formatMinor(recoverMinor(s.SPLITTRANSAMOUNT, oldFrom.places)),
-                    ...(s.NOTES ? { notes: s.NOTES } : {}),
-                  }))
-                : undefined));
+        // Fields the edit does not change keep their stored ids (see TransactionInput).
+        const keepSplits = set.splits === undefined && storedSplits.length > 0;
+        const splitMode =
+          set.splits === null ? "none" : set.splits !== undefined ? "new" : keepSplits ? "kept" : "none";
         const storedAmount =
-          nextSplits !== undefined && set.amount === undefined
+          splitMode !== "none" && set.amount === undefined
             ? undefined
             : formatMinor(recoverMinor(row.TRANSAMOUNT, oldFrom.places));
         const storedToAmount =
@@ -876,8 +947,12 @@ export function prepareChanges(
         const resolved = resolveTransaction(
           {
             code,
-            account: set.account ?? oldFrom.name,
-            toAccount: code === TRANSCODE.transfer ? (set.toAccount ?? oldTo?.name) : set.toAccount,
+            account: set.account,
+            ...(set.account === undefined ? { accountId: row.ACCOUNTID } : {}),
+            toAccount: set.toAccount,
+            ...(code === TRANSCODE.transfer && set.toAccount === undefined && row.TOACCOUNTID !== null
+              ? { toAccountId: row.TOACCOUNTID }
+              : {}),
             date: set.date ?? oldDate,
             time: set.time ?? (/^\d{2}:\d{2}:\d{2}$/.test(time) ? time : undefined),
             amount: set.amount ?? storedAmount,
@@ -886,12 +961,27 @@ export function prepareChanges(
                 ? (set.toAmount ??
                   (set.amount !== undefined || set.toAccount !== undefined ? undefined : storedToAmount))
                 : set.toAmount,
-            payee:
-              code === TRANSCODE.transfer
-                ? set.payee
-                : (set.payee ?? (row.PAYEEID !== null ? payeesById.get(row.PAYEEID)?.name : undefined)),
-            category: nextSplits !== undefined ? set.category : (set.category ?? nameOfCategory(row.CATEGID)),
-            splits: nextSplits,
+            payee: set.payee,
+            ...(code !== TRANSCODE.transfer &&
+            set.payee === undefined &&
+            row.PAYEEID !== null &&
+            row.PAYEEID > 0
+              ? { payeeId: row.PAYEEID }
+              : {}),
+            category: set.category,
+            ...(splitMode === "none" && set.category === undefined && row.CATEGID !== null && row.CATEGID > 0
+              ? { categoryId: row.CATEGID }
+              : {}),
+            splits: splitMode === "new" ? (set.splits ?? undefined) : undefined,
+            ...(splitMode === "kept"
+              ? {
+                  storedSplits: storedSplits.map((part) => ({
+                    categoryId: part.CATEGID,
+                    amount: part.SPLITTRANSAMOUNT,
+                    notes: part.NOTES ?? "",
+                  })),
+                }
+              : {}),
             number: set.number ?? row.TRANSACTIONNUMBER ?? "",
             notes: set.notes ?? row.NOTES ?? "",
             status: set.status ?? normalizeStatus(row.STATUS),

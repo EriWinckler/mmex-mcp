@@ -11,13 +11,13 @@
  ********************************************************/
 
 import type Database from "better-sqlite3";
-import { type MmexDatabase, openWriter } from "../db/connection.js";
+import { fileIdentityOf, type MmexDatabase, openWriter, VERIFIED_SCHEMA_VERSIONS } from "../db/connection.js";
 import { log } from "../log/logger.js";
 import { accountBalances } from "../semantics/analytics.js";
 import { toStored } from "./amount.js";
 import { createBackup, pruneBackups } from "./backup.js";
 import { MMEX_OPEN_HINT, WriteError } from "./errors.js";
-import { batchProblems } from "./guards.js";
+import { batchProblems, isMmexOpen } from "./guards.js";
 import { type BalanceChange, type Caches, type PlannedWrite, prepareChanges, type Ref } from "./plan.js";
 import { createIdGenerator, NONE, TAG_REFTYPE_SPLIT, TRANSCODE, utcStamp } from "./rows.js";
 import type { PreviewStore } from "./store.js";
@@ -36,6 +36,8 @@ export interface CommitOptions {
   readonly now?: () => Date;
   /** Test hook: runs inside the transaction just before the first write. */
   readonly beforeWrite?: (tx: Database.Database) => void;
+  /** Test hook: runs after the backup, before BEGIN IMMEDIATE (the window the in-transaction checks guard). */
+  readonly afterBackup?: () => void;
 }
 
 export interface CommitResult {
@@ -88,7 +90,16 @@ export function commitPreview(
   let writer: ReturnType<typeof openWriter> | undefined;
   let backup: string | undefined;
   try {
-    writer = openWriter(ctx.dbPath);
+    try {
+      writer = openWriter(ctx.dbPath);
+    } catch {
+      // openWriter's own messages name the full path, which is never exposed.
+      throw new WriteError(
+        "DB_UNAVAILABLE",
+        "The database file could not be opened for writing. Nothing was written.",
+        "Check that the file is still where the server was started with, then restart the MCP server.",
+      );
+    }
     try {
       backup = createBackup(writer, ctx.dbPath, now());
     } catch {
@@ -100,10 +111,14 @@ export function commitPreview(
       );
     }
 
+    options.afterBackup?.();
     let ids: Ids | undefined;
     try {
       ids = writer.transaction((tx) => {
         assertStillValid(ctx, stored.preview.dataVersion);
+        // The same facts, read through the connection that is about to write:
+        // the read handle could be looking at a file that is no longer at the path.
+        assertWriterSeesSameFile(tx);
         const again = prepareChanges(ctx.db, ctx.current(), stored.operations, {
           preparedAt: stored.preparedAt,
         });
@@ -184,6 +199,27 @@ export function commitPreview(
 }
 
 function assertStillValid(ctx: CommitContext, dataVersion: number): void {
+  // First: is the file at the path still the one every check below reads? A
+  // restored backup or a sync client can swap it while the server runs, and the
+  // read handle keeps reading the old one.
+  let current: { dev: number; ino: number };
+  try {
+    current = fileIdentityOf(ctx.dbPath);
+  } catch {
+    throw new WriteError(
+      "DB_UNAVAILABLE",
+      "The database file is no longer where the server opened it. Nothing was written.",
+      "Restart the MCP server once the file is back in place, then prepare again.",
+    );
+  }
+  if (current.dev !== ctx.db.fileIdentity.dev || current.ino !== ctx.db.fileIdentity.ino) {
+    throw new WriteError(
+      "DB_REPLACED",
+      "The database file was replaced after the server started (a restore, a sync client, or a copy over it). " +
+        "Nothing was written.",
+      "Restart the MCP server so it reads the file that is there now, then prepare again.",
+    );
+  }
   for (const problem of batchProblems(ctx.db)) {
     if (problem.code === "MMEX_OPEN") throw new WriteError("MMEX_OPEN", problem.message, MMEX_OPEN_HINT);
     throw new WriteError("SCHEMA_UNVERIFIED", problem.message);
@@ -193,6 +229,32 @@ function assertStillValid(ctx: CommitContext, dataVersion: number): void {
       "STALE_PREVIEW",
       "The database changed after this preview was made.",
       "Run mmex_prepare_changes again and show the user the new preview.",
+    );
+  }
+}
+
+/** ISUSED and the schema version as the WRITER sees them, inside its transaction. */
+function assertWriterSeesSameFile(tx: Database.Database): void {
+  const info = new Map(
+    (
+      tx.prepare("SELECT INFONAME, INFOVALUE FROM INFOTABLE_V1").all() as {
+        INFONAME: string;
+        INFOVALUE: string;
+      }[]
+    ).map((r) => [r.INFONAME.toLowerCase(), r.INFOVALUE] as const),
+  );
+  if (isMmexOpen(info)) {
+    throw new WriteError(
+      "MMEX_OPEN",
+      "Money Manager EX has this database open, so nothing was written.",
+      MMEX_OPEN_HINT,
+    );
+  }
+  const version = String(tx.pragma("user_version", { simple: true }));
+  if (!(VERIFIED_SCHEMA_VERSIONS as readonly string[]).includes(version)) {
+    throw new WriteError(
+      "SCHEMA_UNVERIFIED",
+      `The database reports schema version ${version}; nothing was written.`,
     );
   }
 }

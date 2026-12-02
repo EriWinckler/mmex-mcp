@@ -12,7 +12,7 @@
 import { basename } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { liveRows } from "../semantics/rules.js";
+import { liveRows, transactionDate } from "../semantics/rules.js";
 import type { ServerContext } from "../server/context.js";
 
 const outputSchema = {
@@ -94,7 +94,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext, 
 
       const accounts = db.queryOne<{ n: number }>("SELECT COUNT(*) n FROM ACCOUNTLIST_V1");
       const live = db.queryOne<{ n: number; lo: string | null; hi: string | null }>(
-        `SELECT COUNT(*) n, MIN(TRANSDATE) lo, MAX(TRANSDATE) hi FROM CHECKINGACCOUNT_V1
+        `SELECT COUNT(*) n, MIN(${transactionDate("CHECKINGACCOUNT_V1")}) lo, MAX(${transactionDate("CHECKINGACCOUNT_V1")}) hi FROM CHECKINGACCOUNT_V1
          WHERE ${liveRows("CHECKINGACCOUNT_V1")}`,
       );
       const excluded = db.queryOne<{ n: number }>(

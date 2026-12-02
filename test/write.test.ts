@@ -1131,3 +1131,20 @@ describe("edits and deletes, committed end to end", () => {
     });
   });
 });
+
+describe("mmex_database_info with MMEX-shaped dates", () => {
+  it("reports the date range as dates, though MMEX stores a time with each", async () => {
+    const path = makeDb();
+    const db = openReadOnly(path);
+    const { server } = buildServer({ db });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    const result = await client.callTool({ name: "mmex_database_info", arguments: {} });
+    const contents = (result.structuredContent as { contents: { earliestDate: string; latestDate: string } })
+      .contents;
+    expect(contents).toMatchObject({ earliestDate: "2026-01-15", latestDate: "2026-02-14" });
+    await client.close();
+    db.close();
+  });
+});

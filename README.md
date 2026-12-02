@@ -148,7 +148,7 @@ Early, but usable. The foundation, the six analytics tools and opt-in write mode
 | Answer-accuracy regression suite | Planned |
 | Encrypted `.emb` support | Planned |
 
-242 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
+243 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
 
 ## Why the queries are not obvious
 

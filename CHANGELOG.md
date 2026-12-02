@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mmex_database_info` reports its date range as dates. Money Manager EX stores
+  a time with every transaction (`2026-11-30T12:00:00`), which leaked into
+  `earliestDate` and `latestDate`.
 - Asset and share movements are recognized by MMEX's real AS_TRANSFER marker,
   32702, instead of -998, a value MMEX never writes. Rows left with the marker by
   older MMEX versions were counted as ordinary spending.

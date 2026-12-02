@@ -44,6 +44,12 @@ const outputSchema = {
     queryOnly: z.boolean().describe("Whether PRAGMA query_only is set."),
     redacting: z.boolean().describe("Whether names are replaced with placeholders in output."),
     networkAccess: z.literal(false).describe("This server opens no sockets."),
+    writeMode: z
+      .boolean()
+      .describe(
+        "True only when the server was started with --write (or MMEX_MCP_WRITE). The connection used for " +
+          "reading stays read-only either way; writes go through mmex_commit_changes on a separate, short-lived one.",
+      ),
   }),
   contents: z.object({
     accounts: z.number().int(),
@@ -67,7 +73,7 @@ const outputSchema = {
   }),
 };
 
-export function registerDatabaseInfo(server: McpServer, context: ServerContext): void {
+export function registerDatabaseInfo(server: McpServer, context: ServerContext, writeMode = false): void {
   server.registerTool(
     "mmex_database_info",
     {
@@ -126,6 +132,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
           queryOnly: proof.queryOnly,
           redacting: redact,
           networkAccess: false as const,
+          writeMode,
         },
         contents: {
           accounts: accounts?.n ?? 0,
@@ -145,7 +152,8 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
               `${structuredContent.contents.accounts} accounts, ` +
               `${structuredContent.contents.liveTransactions} transactions ` +
               `(${structuredContent.contents.earliestDate ?? "?"} to ${structuredContent.contents.latestDate ?? "?"}), ` +
-              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}`,
+              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}, ` +
+              `write mode: ${writeMode ? "on" : "off"}`,
           },
         ],
         structuredContent,

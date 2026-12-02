@@ -80,12 +80,14 @@ async function main(): Promise<void> {
   });
   assertWriteCompatible(config);
 
-  const db = openReadOnly(requireDatabasePath(config), { snapshot: config.database.snapshot });
+  const dbPath = requireDatabasePath(config);
+  const db = openReadOnly(dbPath, { snapshot: config.database.snapshot });
 
   // Counts and flags only. Never an amount, a payee, or a path.
   log.info("opened database", {
     snapshot: config.database.snapshot,
     redact: config.database.redact,
+    write: config.database.write,
     schemaVersion: db.schema.version,
     schemaVerified: db.schema.verified,
   });
@@ -93,7 +95,11 @@ async function main(): Promise<void> {
     log.warn(db.schema.warning);
   }
 
-  const { server } = buildServer({ db, redact: config.database.redact });
+  const { server } = buildServer({
+    db,
+    redact: config.database.redact,
+    ...(config.database.write ? { write: { dbPath } } : {}),
+  });
 
   // The snapshot copy is a full, readable copy of the user's finances, so it
   // must be removed on every way out, not only on the signals we thought of.

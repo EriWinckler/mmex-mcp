@@ -30,44 +30,58 @@ beforeAll(() => {
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Wire a real Client to a real server over an in-memory transport pair. */
-async function connect(redact = false): Promise<{ client: Client; db: MmexDatabase }> {
+async function connect(redact = false, write = false): Promise<{ client: Client; db: MmexDatabase }> {
   const db = openReadOnly(dbPath);
-  const { server } = buildServer({ db, redact });
+  const { server } = buildServer({ db, redact, ...(write ? { write: { dbPath } } : {}) });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1.0.0" });
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
   return { client, db };
 }
 
+const READ_TOOLS = [
+  "mmex_account_balances",
+  "mmex_categories",
+  "mmex_database_info",
+  "mmex_income_vs_expense",
+  "mmex_spending_by_category",
+  "mmex_transactions",
+];
+const WRITE_TOOLS = ["mmex_commit_changes", "mmex_payees", "mmex_prepare_changes"];
+
+async function toolsIn(write: boolean) {
+  const { client, db } = await connect(false, write);
+  const { tools } = await client.listTools();
+  await client.close();
+  db.close();
+  return tools;
+}
+
 describe("MCP protocol surface", () => {
-  it("lists its tools", async () => {
-    const { client, db } = await connect();
-    const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toContain("mmex_database_info");
-    await client.close();
-    db.close();
+  it("lists exactly the read-only tools without --write", async () => {
+    // Write mode off must mean the 0.1 server, tool for tool.
+    expect((await toolsIn(false)).map((t) => t.name).sort()).toEqual(READ_TOOLS);
   });
 
-  it("marks every tool as read-only and closed-world", async () => {
-    const { client, db } = await connect();
-    const { tools } = await client.listTools();
-    for (const tool of tools) {
-      expect(tool.annotations?.readOnlyHint, `${tool.name} readOnlyHint`).toBe(true);
-      expect(tool.annotations?.destructiveHint, `${tool.name} destructiveHint`).toBe(false);
-      expect(tool.annotations?.openWorldHint, `${tool.name} openWorldHint`).toBe(false);
+  it("adds exactly the write tools with --write", async () => {
+    expect((await toolsIn(true)).map((t) => t.name).sort()).toEqual([...READ_TOOLS, ...WRITE_TOOLS].sort());
+  });
+
+  it("marks every tool read-only and closed-world, except the one that commits", async () => {
+    for (const write of [false, true]) {
+      for (const tool of await toolsIn(write)) {
+        const commits = tool.name === "mmex_commit_changes";
+        expect(tool.annotations?.readOnlyHint, `${tool.name} readOnlyHint`).toBe(!commits);
+        expect(tool.annotations?.destructiveHint, `${tool.name} destructiveHint`).toBe(commits);
+        expect(tool.annotations?.openWorldHint, `${tool.name} openWorldHint`).toBe(false);
+      }
     }
-    await client.close();
-    db.close();
   });
 
   it("declares an output schema on every tool, so results are structured", async () => {
-    const { client, db } = await connect();
-    const { tools } = await client.listTools();
-    for (const tool of tools) {
+    for (const tool of await toolsIn(true)) {
       expect(tool.outputSchema, `${tool.name} outputSchema`).toBeDefined();
     }
-    await client.close();
-    db.close();
   });
 });
 
@@ -80,6 +94,17 @@ describe("mmex_database_info", () => {
     expect(safety.writeRejectedWith).toBe("SQLITE_READONLY");
     expect(safety.queryOnly).toBe(true);
     expect(safety.networkAccess).toBe(false);
+    expect(safety.writeMode).toBe(false);
+    await client.close();
+    db.close();
+  });
+
+  it("reports write mode, and the read connection stays read-only in it", async () => {
+    const { client, db } = await connect(false, true);
+    const result = await client.callTool({ name: "mmex_database_info", arguments: {} });
+    const safety = (result.structuredContent as { safety: Record<string, unknown> }).safety;
+    expect(safety.writeMode).toBe(true);
+    expect(safety.readOnly).toBe(true);
     await client.close();
     db.close();
   });
@@ -175,11 +200,8 @@ describe("every tool obeys the result contract", () => {
   };
 
   async function schemas(): Promise<{ name: string; schema: JsonSchema }[]> {
-    const { client, db } = await connect();
-    const { tools } = await client.listTools();
-    await client.close();
-    db.close();
-    return tools.map((t) => ({ name: t.name, schema: (t.outputSchema ?? {}) as JsonSchema }));
+    // The write-mode registry is a superset of the read-only one.
+    return (await toolsIn(true)).map((t) => ({ name: t.name, schema: (t.outputSchema ?? {}) as JsonSchema }));
   }
 
   it("puts every array behind a page or coverage envelope", async () => {
@@ -196,7 +218,7 @@ describe("every tool obeys the result contract", () => {
 
   it("declares a basis on every tool that reports figures", async () => {
     for (const { name, schema } of await schemas()) {
-      if (name === "mmex_database_info" || name === "mmex_categories") continue;
+      if (name === "mmex_database_info" || name === "mmex_categories" || name === "mmex_payees") continue;
       expect(Object.keys(schema.properties ?? {}), `${name} has no basis`).toContain("basis");
     }
   });
@@ -213,7 +235,7 @@ describe("every tool obeys the result contract", () => {
   });
 
   it("returns a short text summary, not the payload restringified", async () => {
-    const { client, db } = await connect();
+    const { client, db } = await connect(false, true);
     const calls: [string, Record<string, unknown>][] = [
       ["mmex_database_info", {}],
       ["mmex_spending_by_category", {}],
@@ -221,6 +243,8 @@ describe("every tool obeys the result contract", () => {
       ["mmex_income_vs_expense", {}],
       ["mmex_transactions", { limit: 5 }],
       ["mmex_categories", {}],
+      ["mmex_payees", {}],
+      ["mmex_prepare_changes", { operations: [{ op: "delete_transaction", transactionId: 999_999_999 }] }],
     ];
     for (const [name, args] of calls) {
       const result = await client.callTool({ name, arguments: args });

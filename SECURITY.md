@@ -55,6 +55,10 @@ transaction, and only a batch the assistant previewed with
   closed and share accounts, amounts with more decimals than the currency has,
   and probable duplicates that were not confirmed.
 
+- when the file at the database path is no longer the file the server opened
+  (`DB_REPLACED`: a restored backup, a sync client), so it never validates one
+  file and writes another; restart the server to pick up the new file.
+
 All checks run again inside `BEGIN IMMEDIATE`, so nothing can change between the
 check and the write, and a failure part-way rolls the whole batch back. Rows are
 written as Money Manager EX 1.9.4 writes them, with each rule cited to its source.

@@ -128,7 +128,9 @@ to it before every commit.
 If Claude reports `MMEX_OPEN`, quit Money Manager EX (or, after a crash, open
 the file in MMEX once and quit it normally). `STALE_PREVIEW` or
 `PREVIEW_EXPIRED` means the database changed or 30 minutes passed: Claude
-prepares again and shows you the new preview.
+prepares again and shows you the new preview. `DB_REPLACED` means the file was
+swapped while the server ran (for example a restored backup): restart the MCP
+server (`/mcp`, reconnect) and ask again.
 
 ## Configuring a model for the eval harness
 

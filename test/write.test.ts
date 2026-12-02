@@ -888,7 +888,8 @@ describe("review findings (2026-12-02)", () => {
     },
   );
 
-  it("never puts the database path in an error", () => {
+  // Renaming a file that is open is refused on Windows, as in the test above.
+  it.skipIf(process.platform === "win32")("never puts the database path in an error", () => {
     const path = makeDb();
     const h = harness(path);
     const { id } = h.prepare([statement[0] as Operation]);
@@ -1017,5 +1018,116 @@ describe("more guards", () => {
     ]);
     h.close();
     expect(preview.operations.map((o) => o.problems.map((p) => p.code))).toEqual([[], ["DUPLICATE_TARGET"]]);
+  });
+});
+
+describe("edits and deletes, committed end to end", () => {
+  const TRANSFERS = `
+    INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+        CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+      (20,1,2,-1,'Transfer',15.00,'','','',4,'2026-02-20T12:00:00','2026-02-20T15:00:00','',-1,15.00,-1),
+      (21,1,3,-1,'Transfer',110.00,'','','',4,'2026-02-21T12:00:00','2026-02-21T15:00:00','',-1,100.00,-1),
+      (22,1,-1,1,'Withdrawal',7.00,'','','',2,'2026-02-22T12:00:00','2026-02-22T15:00:00','',-1,7.00,-1);
+  `;
+  type Row = Record<string, unknown>;
+  const one = (path: string, id: number) =>
+    rows<Row>(path, "SELECT * FROM CHECKINGACCOUNT_V1 WHERE TRANSID = ?", id)[0];
+
+  it("a notes-only edit of a transfer keeps both sides and the -1 payee", () => {
+    const path = makeDb(TRANSFERS);
+    const h = harness(path);
+    h.commit(h.prepare([{ op: "edit_transaction", transactionId: 21, set: { notes: "rent share" } }]).id);
+    h.close();
+    expect(one(path, 21)).toMatchObject({
+      ACCOUNTID: 1,
+      TOACCOUNTID: 3,
+      PAYEEID: -1,
+      TRANSAMOUNT: 110,
+      TOTRANSAMOUNT: 100,
+      CATEGID: 4,
+      NOTES: "rent share",
+    });
+  });
+
+  it("an edit that changes amount, account, payee and category rewrites them, and nothing else", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { preview, id } = h.prepare([
+      {
+        op: "edit_transaction",
+        transactionId: 10,
+        set: {
+          amount: "26.50",
+          account: "Savings",
+          payee: "Corner Shop",
+          category: "Food",
+          date: "2026-02-11",
+        },
+      },
+    ]);
+    expect(preview.newPayees).toEqual(["Corner Shop"]);
+    h.commit(id);
+    h.close();
+    const corner = rows<{ PAYEEID: number }>(
+      path,
+      "SELECT PAYEEID FROM PAYEE_V1 WHERE PAYEENAME = 'Corner Shop'",
+    )[0];
+    expect(one(path, 10)).toMatchObject({
+      ACCOUNTID: 2,
+      TOACCOUNTID: -1,
+      PAYEEID: corner?.PAYEEID,
+      CATEGID: 1,
+      TRANSAMOUNT: 26.5,
+      TOTRANSAMOUNT: 26.5,
+      TRANSDATE: "2026-02-11T12:00:00",
+      TRANSCODE: "Withdrawal",
+      DELETEDTIME: "",
+    });
+  });
+
+  it("refuses moving a transfer's amount across currencies without a destination amount", () => {
+    const path = makeDb(TRANSFERS);
+    const h = harness(path);
+    const codes = (op: Operation) => h.prepare([op]).preview.operations[0]?.problems.map((p) => p.code);
+    expect(codes({ op: "edit_transaction", transactionId: 21, set: { amount: "120" } })).toEqual([
+      "MISSING_FIELD",
+    ]);
+    expect(codes({ op: "edit_transaction", transactionId: 20, set: { toAccount: "Euro" } })).toEqual([
+      "MISSING_FIELD",
+    ]);
+    expect(
+      codes({ op: "edit_transaction", transactionId: 21, set: { amount: "120", toAmount: "109" } }),
+    ).toEqual([]);
+    h.close();
+  });
+
+  it("previews the balances an edit-and-delete batch really produces", () => {
+    const path = makeDb(TRANSFERS);
+    const h = harness(path);
+    const { preview, id } = h.prepare([
+      { op: "edit_transaction", transactionId: 10, set: { amount: "30.00" } },
+      { op: "edit_transaction", transactionId: 20, set: { amount: "40.00" } },
+      { op: "delete_transaction", transactionId: 22 },
+      { op: "edit_transaction", transactionId: 11, set: { status: "V" } },
+      { op: "delete_transaction", transactionId: 21 },
+    ]);
+    expect(preview.committable).toBe(true);
+    const result = h.commit(id);
+    const { resolver } = h.context.current();
+    const actual = new Map(
+      accountBalances(h.db, resolver, { includeClosed: true }).accounts.map((a) => [a.name, a.balance.units]),
+    );
+    h.close();
+    expect(preview.balances.map((b) => b.account).sort()).toEqual(["Checking", "Euro", "Savings"]);
+    for (const b of preview.balances) {
+      expect(actual.get(b.account), b.account).toBe(b.after.units);
+      expect(result.balances.find((r) => r.account === b.account)?.after.units).toBe(b.after.units);
+    }
+    // Checking before: 100 - 25 - 30 - 7 - 15 - 110 - 7 = -94. After: 10 now 30 (-5), 11 void (+30),
+    // 22 deleted (+7), transfer 20 now 40 (-25), transfer 21 deleted (+110) => -94 - 5 + 30 + 7 - 25 + 110 = 23.
+    expect(preview.balances.find((b) => b.account === "Checking")).toMatchObject({
+      before: { units: -9400 },
+      after: { units: 2300 },
+    });
   });
 });

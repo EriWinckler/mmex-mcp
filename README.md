@@ -113,13 +113,20 @@ What a commit guarantees:
 - **A backup first.** Before every commit the database is copied to
   `mmex-mcp-backups/` next to it (owner-only permissions, newest 30 kept).
 - **Rows as MMEX writes them.** Ids, dates, empty values and the -1 markers
-  follow Money Manager EX 1.9.4's own source, cited in `src/write/rows.ts`, so
-  MMEX treats them as its own. Only schema version 21 (MMEX 1.9.2 to 1.9.4) is
-  written to.
+  follow how Money Manager EX 1.9.4's source writes them, each rule cited in
+  `src/write/rows.ts`. Only schema version 21 (MMEX 1.9.2 to 1.9.4) is written
+  to.
+- **The file it checked is the file it writes.** If the database file is
+  replaced while the server runs (a restored backup, a sync client), commits
+  are refused with `DB_REPLACED` until the MCP server is restarted.
 - **Refused outright:** dates inside a locked statement period (on either side
   of a transfer), stock or asset transactions, closed and share accounts,
   amounts with more decimals than the currency has (never rounded), and
   probable duplicates you have not confirmed.
+
+To restore a backup: quit Money Manager EX, copy the backup over the database
+file, then restart the MCP server (in Claude Code, `/mcp` and reconnect), so it
+reads the restored file.
 
 Deleting moves a transaction to MMEX's trash; MMEX empties its trash after its
 own retention period (30 days by default) the next time it opens the file.
@@ -141,7 +148,7 @@ Early, but usable. The foundation, the six analytics tools and opt-in write mode
 | Answer-accuracy regression suite | Planned |
 | Encrypted `.emb` support | Planned |
 
-229 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
+242 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
 
 ## Why the queries are not obvious
 

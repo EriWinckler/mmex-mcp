@@ -1179,3 +1179,163 @@ describe("previews a person can approve", () => {
     );
   });
 });
+
+describe("reconciliation and statement lock", () => {
+  // A month typed by hand into Savings, with the bank statement it should match.
+  const MONTH = `
+    INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+        CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+      (50,2,-1,2,'Deposit',1000.00,'','','bank:ref-salary',3,'2026-03-01T12:00:00','','',-1,1000.00,-1),
+      (51,2,-1,1,'Withdrawal',120.00,'','','',2,'2026-03-03T12:00:00','','',-1,120.00,-1),
+      (52,2,-1,1,'Withdrawal',45.90,'','','',2,'2026-03-08T12:00:00','','',-1,45.90,-1),
+      (53,2,-1,1,'Withdrawal',33.00,'','','',2,'2026-03-10T12:00:00','','',-1,33.00,-1),
+      (54,2,-1,1,'Withdrawal',33.00,'','','',2,'2026-03-10T12:00:00','','',-1,33.00,-1),
+      (55,2,-1,1,'Withdrawal',15.00,'','','',1,'2026-03-12T12:00:00','','',-1,15.00,-1),
+      (56,1,2,-1,'Transfer',200.00,'','','',4,'2026-03-15T12:00:00','','',-1,200.00,-1);
+  `;
+  const statement = {
+    account: "Savings",
+    from: "2026-03-01",
+    to: "2026-03-31",
+    lines: [
+      { date: "2026-03-01", amount: "1000.00", reference: "ref-salary" }, // matched by reference
+      { date: "2026-03-03", amount: "-120.00" }, // exact
+      { date: "2026-03-06", amount: "-45.90" }, // typed on the 8th
+      { date: "2026-03-10", amount: "-30.00" }, // typed as 33.00 (and twice)
+      { date: "2026-03-15", amount: "200.00" }, // transfer in from Checking
+      { date: "2026-03-20", amount: "-9.99", reference: "ref-fee", description: "Bank fee" }, // never typed
+    ],
+  };
+
+  it("finds every kind of difference, blind, and balances like MMEX's reconcile dialog", async () => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const path = makeDb(MONTH);
+    const h = harness(path);
+    const result = reconcileStatement(h.db, h.context.current(), statement);
+    h.close();
+    expect(result.matches.map((m) => [m.line, m.transactionId, m.kind])).toEqual([
+      [0, 50, "reference"],
+      [1, 51, "exact"],
+      [2, 52, "date-differs"],
+      [3, 53, "amount-differs"],
+      [4, 56, "exact"],
+    ]);
+    expect(result.missing.map((m) => [m.line, m.amount.units])).toEqual([[5, -999]]);
+    // 54 is the same 33.00 typed twice: a duplicate of 53, which matched the statement's 30.00 line.
+    expect(result.duplicates.map((u) => [u.transactionId, u.duplicateOf])).toEqual([[54, 53]]);
+    expect(result.notOnStatement.map((u) => u.transactionId)).toEqual([55]);
+    // Savings opens with INITIALBAL 0 and nothing reconciled; the statement nets 1000-120-45.90-30+200-9.99.
+    expect(result.reconciledOpening.units).toBe(0);
+    expect(result.statementNet.units).toBe(99411);
+    expect(result.expectedClosingSource).toBe("reconciled opening + net");
+    expect(result.difference.units).toBe(0);
+    expect(result.suggestedOperations).toEqual([
+      { op: "edit_transaction", transactionId: 50, set: { status: "R" } },
+      { op: "edit_transaction", transactionId: 51, set: { status: "R" } },
+      { op: "edit_transaction", transactionId: 52, set: { status: "R", date: "2026-03-06" } },
+      { op: "edit_transaction", transactionId: 53, set: { status: "R", amount: "30.00" } },
+      { op: "edit_transaction", transactionId: 56, set: { status: "R" } },
+      { op: "delete_transaction", transactionId: 54 },
+      { op: "lock_statement", account: "Savings", through: "2026-03-31", reconciledBalance: "994.11" },
+    ]);
+  });
+
+  it("locks only a clean, balanced period, and only forwards", async () => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const path = makeDb(MONTH);
+    const h = harness(path);
+    const result = reconcileStatement(h.db, h.context.current(), statement);
+    const [lock] = result.suggestedOperations.slice(-1) as [Operation];
+    const fixes = result.suggestedOperations.slice(0, -1);
+    const addFee: Operation = {
+      op: "add_transaction",
+      type: "withdrawal",
+      account: "Savings",
+      date: "2026-03-20",
+      amount: "9.99",
+      payee: "Bank",
+      category: "Food",
+      status: "R",
+      notes: "bank:ref-fee",
+    };
+    const codes = (ops: Operation[]) =>
+      h.prepare(ops).preview.operations.flatMap((o) => o.problems.map((p) => p.code));
+
+    // Row 55 (not on the statement) is still open: the period cannot close.
+    expect(codes([...fixes, addFee, lock])).toEqual(["NOT_RECONCILED"]);
+    // Resolving them, but with the wrong closing balance.
+    const resolve: Operation[] = [{ op: "edit_transaction", transactionId: 55, set: { date: "2026-04-02" } }];
+    expect(
+      codes([...fixes, addFee, ...resolve, { ...lock, reconciledBalance: "990.00" } as Operation]),
+    ).toEqual(["BALANCE_MISMATCH"]);
+    // The lock must come last.
+    expect(codes([lock, ...fixes])).toContain("LOCK_NOT_LAST");
+
+    const clean = h.prepare([...fixes, addFee, ...resolve, lock]);
+    expect(clean.preview.committable).toBe(true);
+    expect(clean.preview.operations.at(-1)?.summary).toBe(
+      'lock "Savings" through 2026-03-31: 6 reconciled transaction(s), reconciled balance 994.11 USD',
+    );
+    h.commit(clean.id);
+    expect(
+      rows(path, "SELECT STATEMENTLOCKED, STATEMENTDATE FROM ACCOUNTLIST_V1 WHERE ACCOUNTID = 2"),
+    ).toEqual([{ STATEMENTLOCKED: 1, STATEMENTDATE: "2026-03-31" }]);
+    const { resolver } = h.context.current();
+    const savings = accountBalances(h.db, resolver, { includeClosed: true }).accounts.find(
+      (a) => a.name === "Savings",
+    );
+    expect(savings?.reconciledBalance.units).toBe(99411);
+
+    // Closed: nothing on or before the 31st can change; April can.
+    expect(codes([{ op: "edit_transaction", transactionId: 51, set: { notes: "x" } }])).toEqual([
+      "STATEMENT_LOCKED",
+    ]);
+    expect(
+      codes([
+        {
+          op: "add_transaction",
+          type: "deposit",
+          account: "Savings",
+          date: "2026-03-31",
+          amount: "1",
+          payee: "Market",
+          category: "Food",
+        },
+      ]),
+    ).toEqual(["STATEMENT_LOCKED"]);
+    expect(
+      codes([
+        {
+          op: "add_transaction",
+          type: "deposit",
+          account: "Savings",
+          date: "2026-04-01",
+          amount: "1",
+          payee: "Market",
+          category: "Food",
+        },
+      ]),
+    ).toEqual([]);
+    // And the lock never moves back.
+    expect(
+      codes([{ op: "lock_statement", account: "Savings", through: "2026-03-15", reconciledBalance: "0" }]),
+    ).toEqual(["ALREADY_LOCKED"]);
+    h.close();
+  });
+
+  it("reconciles over MCP", async () => {
+    const path = makeDb(MONTH);
+    const db = openReadOnly(path);
+    const { server } = buildServer({ db, write: { dbPath: path } });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1.0.0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    const result = await client.callTool({ name: "mmex_reconcile", arguments: statement });
+    expect(result.isError).toBeFalsy();
+    expect((result.content as { text: string }[])[0]?.text).toBe(
+      "6 statement lines: 3 matched, 1 with another date, 1 with another amount, 1 missing from MMEX, 1 duplicates, 1 not on the statement; difference 0.00 USD.",
+    );
+    await client.close();
+    db.close();
+  });
+});

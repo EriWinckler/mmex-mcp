@@ -13,8 +13,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ServerContext } from "../server/context.js";
 import { type CommitContext, commitPreview } from "../write/commit.js";
-import { MAX_OPERATIONS, operationsSchema } from "../write/operations.js";
+import {
+  MAX_OPERATIONS,
+  operationSchema,
+  operationsSchema,
+  statementLineSchema,
+} from "../write/operations.js";
 import { type BalanceChange, prepareChanges } from "../write/plan.js";
+import { reconcileStatement } from "../write/reconcile.js";
 import { PreviewStore } from "../write/store.js";
 import {
   amount,
@@ -64,6 +70,9 @@ export const WRITE_INSTRUCTIONS =
   "1) call mmex_prepare_changes with the whole batch; 2) show the user the preview: every operation, " +
   "new payees/categories/accounts, payee category updates, opening-date moves, possible duplicates and " +
   "balances before/after; 3) call mmex_commit_changes only after the user explicitly agrees to THAT preview. " +
+  "To reconcile an account with a bank statement, call mmex_reconcile with every statement line, show the user " +
+  "the result, and commit its suggestedOperations (plus the missing lines, and the user's decisions on rows not on " +
+  "the statement) through the same prepare and commit steps; the final lock_statement closes the period. " +
   "Never commit a preview the user has not seen. Set allowDuplicate only on rows the user confirmed are " +
   "separate transactions. Amounts are decimal strings in the account's currency. If a commit is refused with " +
   "MMEX_OPEN, ask the user to quit Money Manager EX; with STALE_PREVIEW or PREVIEW_EXPIRED, prepare again and " +
@@ -234,6 +243,162 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
         `Committed: ${result.addedTransactionIds.length} added, ${result.editedTransactionIds.length} edited, ` +
           `${result.deletedTransactionIds.length} moved to trash. Backup ${result.backup}.` +
           (result.warnings.length > 0 ? ` ${result.warnings.length} warnings.` : ""),
+      );
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  server.registerTool(
+    "mmex_reconcile",
+    {
+      title: "Reconcile an account with a bank statement",
+      description:
+        "Compare a bank statement with one account, the way Money Manager EX's reconcile dialog does: the opening " +
+        "balance is the account's reconciled balance before the period, and opening plus every statement line must " +
+        "equal the closing balance. Pass every line of the statement for the period. Matches by the bank's reference " +
+        "first, then date and amount, then the same amount within 3 days, then the same day with a different amount. " +
+        "Writes NOTHING. Returns matches, statement lines missing from MMEX, duplicates, MMEX rows not on the " +
+        "statement, the balance check, and suggestedOperations (mark reconciled, fix dates and amounts, delete " +
+        "duplicates, then lock_statement). Show the result to the user; add the missing lines with add_transaction " +
+        "(status 'R', before the lock); ask the user what to do with rows not on the statement; then prepare and " +
+        "commit as usual. The lock is refused until the period is fully reconciled and balances.",
+      inputSchema: {
+        account: z.string().trim().min(1),
+        from: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("Statement's first day, YYYY-MM-DD."),
+        to: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("Statement's last day; the period is locked through it."),
+        openingBalance: z
+          .string()
+          .regex(/^-?\d+(\.\d+)?$/)
+          .optional()
+          .describe("Statement's opening balance, if it shows one."),
+        closingBalance: z
+          .string()
+          .regex(/^-?\d+(\.\d+)?$/)
+          .optional()
+          .describe("Statement's closing balance, if it shows one."),
+        lines: z.array(statementLineSchema).min(1).max(2000),
+      },
+      outputSchema: {
+        account: z.string(),
+        currency: z.string(),
+        matches: z.array(
+          z.object({
+            line: z.number().int(),
+            transactionId: z.number().int(),
+            kind: z.enum(["reference", "exact", "date-differs", "amount-differs"]),
+            date: z.string(),
+            statementDate: z.string(),
+            amount: amountSchema,
+            statementAmount: amountSchema,
+            payee: z.string(),
+            alreadyReconciled: z.boolean(),
+          }),
+        ),
+        missing: z
+          .array(
+            z.object({
+              line: z.number().int(),
+              date: z.string(),
+              amount: amountSchema,
+              reference: z.string(),
+              description: z.string(),
+            }),
+          )
+          .describe("On the statement, not in MMEX."),
+        duplicates: z.array(
+          z.object({
+            transactionId: z.number().int(),
+            date: z.string(),
+            amount: amountSchema,
+            payee: z.string(),
+            status: z.string(),
+            duplicateOf: z.number().int().nullable(),
+          }),
+        ),
+        notOnStatement: z
+          .array(
+            z.object({
+              transactionId: z.number().int(),
+              date: z.string(),
+              amount: amountSchema,
+              payee: z.string(),
+              status: z.string(),
+              duplicateOf: z.number().int().nullable(),
+            }),
+          )
+          .describe("In MMEX for this period, not on the statement. The user decides."),
+        balances: z.object({
+          reconciledOpening: amountSchema.describe("MMEX's reconciled balance before the period."),
+          statementOpening: amountSchema.nullable(),
+          statementNet: amountSchema,
+          expectedClosing: amountSchema,
+          expectedClosingSource: z.enum(["statement", "statement opening + net", "reconciled opening + net"]),
+          projectedReconciled: amountSchema.describe(
+            "Reconciled balance once every statement line is reconciled.",
+          ),
+          difference: amountSchema.describe("projectedReconciled - expectedClosing. Must be 0.00 to lock."),
+        }),
+        suggestedOperations: z.array(operationSchema),
+        notes: z.array(z.string()),
+        page: pageSchema,
+        basis: basisSchema,
+      },
+      annotations: READ_ONLY_TOOL,
+    },
+    (args) => {
+      const result = reconcileStatement(context.db, context.current(), {
+        account: args.account,
+        from: args.from,
+        to: args.to,
+        openingBalance: args.openingBalance,
+        closingBalance: args.closingBalance,
+        lines: args.lines,
+      });
+      const money = (m: { units: number; places: number }) => amount(m, result.currency);
+      const unmatched = (u: (typeof result.notOnStatement)[number]) => ({ ...u, amount: money(u.amount) });
+      const kinds = (kind: string) =>
+        result.matches.filter((m) => m.kind === kind || (kind === "exact" && m.kind === "reference")).length;
+      return toolResult(
+        {
+          account: result.account,
+          currency: result.currency,
+          matches: result.matches.map((m) => ({
+            ...m,
+            amount: money(m.amount),
+            statementAmount: money(m.statementAmount),
+          })),
+          missing: result.missing.map((m) => ({ ...m, amount: money(m.amount) })),
+          duplicates: result.duplicates.map(unmatched),
+          notOnStatement: result.notOnStatement.map(unmatched),
+          balances: {
+            reconciledOpening: money(result.reconciledOpening),
+            statementOpening: result.statementOpening === null ? null : money(result.statementOpening),
+            statementNet: money(result.statementNet),
+            expectedClosing: money(result.expectedClosing),
+            expectedClosingSource: result.expectedClosingSource,
+            projectedReconciled: money(result.projectedReconciled),
+            difference: money(result.difference),
+          },
+          suggestedOperations: [...result.suggestedOperations],
+          notes: [...result.notes],
+          page: page({
+            returned: args.lines.length,
+            limit: 2000,
+            offset: 0,
+            totalMatching: args.lines.length,
+          }),
+          basis: accountCurrencyBasis(context),
+        },
+        `${args.lines.length} statement lines: ${kinds("exact")} matched, ${kinds("date-differs")} with another date, ` +
+          `${kinds("amount-differs")} with another amount, ${result.missing.length} missing from MMEX, ` +
+          `${result.duplicates.length} duplicates, ${result.notOnStatement.length} not on the statement; ` +
+          `difference ${amount(result.difference, result.currency).text} ${result.currency}.`,
       );
     },
   );

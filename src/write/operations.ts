@@ -167,6 +167,22 @@ export const deleteTransactionOp = z
   })
   .strict();
 
+export const lockStatementOp = z
+  .object({
+    op: z.literal("lock_statement"),
+    account: name,
+    through: isoDate.describe("Statement's last day. Nothing dated on or before it can change afterwards."),
+    reconciledBalance: signedAmount.describe(
+      "The statement's closing balance. The account's reconciled balance through that day must equal it exactly.",
+    ),
+  })
+  .strict()
+  .describe(
+    "Close a reconciled period, as MMEX's 'statement locked' account setting does. Must come after every other " +
+      "operation. Refused unless every transaction of the account up to that day is reconciled (or void) and the " +
+      "reconciled balance equals reconciledBalance. Can only move a lock forward; write mode never unlocks.",
+  );
+
 export const operationSchema = z.discriminatedUnion("op", [
   createAccountOp,
   createCategoryOp,
@@ -174,6 +190,7 @@ export const operationSchema = z.discriminatedUnion("op", [
   addTransactionOp,
   editTransactionOp,
   deleteTransactionOp,
+  lockStatementOp,
 ]);
 
 export const operationsSchema = z.array(operationSchema).min(1).max(MAX_OPERATIONS);
@@ -182,3 +199,12 @@ export type Operation = z.infer<typeof operationSchema>;
 export type AddTransactionOp = z.infer<typeof addTransactionOp>;
 export type EditTransactionOp = z.infer<typeof editTransactionOp>;
 export type SplitInput = z.infer<typeof split>;
+
+export const statementLineSchema = z
+  .object({
+    date: isoDate,
+    amount: signedAmount.describe("Signed, as on the statement: negative = money out of the account."),
+    reference: z.string().optional().describe("The bank's id for the line, if the statement has one."),
+    description: z.string().optional(),
+  })
+  .strict();

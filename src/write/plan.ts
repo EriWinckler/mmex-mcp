@@ -105,6 +105,7 @@ export type PlannedWrite =
       readonly replaceSplits: boolean;
     }
   | { readonly kind: "delete"; readonly id: number }
+  | { readonly kind: "lock_statement"; readonly account: Ref; readonly through: string }
   | { readonly kind: "set_payee_category"; readonly payee: Ref; readonly category: Ref }
   | { readonly kind: "set_initial_date"; readonly account: Ref; readonly date: string };
 
@@ -251,7 +252,7 @@ export function prepareChanges(
   const accounts = new Map<string, VirtualAccount>();
   const accountsById = new Map<number, VirtualAccount>();
   for (const row of db.query<AccountRow>(
-    `SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, CURRENCYID, INITIALDATE, STATEMENTLOCKED, STATEMENTDATE
+    `SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, CURRENCYID, INITIALDATE, INITIALBAL, STATEMENTLOCKED, STATEMENTDATE
        FROM ACCOUNTLIST_V1`,
   )) {
     const currency = resolver.info(row.CURRENCYID);
@@ -854,6 +855,129 @@ export function prepareChanges(
         break;
       }
 
+      case "lock_statement": {
+        summary = `lock "${operation.account}" through ${operation.through}`;
+        if (operations.slice(index + 1).some((later) => later.op !== "lock_statement")) {
+          report.push({
+            code: "LOCK_NOT_LAST",
+            message: "lock_statement must come after every other operation in the batch.",
+          });
+          break;
+        }
+        const account = accounts.get(fold(operation.account));
+        if (account === undefined) {
+          report.push({ code: "UNKNOWN_ACCOUNT", message: `No account named "${operation.account}".` });
+          break;
+        }
+        if (!isValidDate(operation.through)) {
+          report.push({
+            code: "INVALID_DATE",
+            message: `"${operation.through}" is not a real calendar date.`,
+          });
+          break;
+        }
+        const lockedThrough = (account.row?.STATEMENTDATE ?? "").slice(0, 10);
+        if (
+          (account.row?.STATEMENTLOCKED ?? 0) > 0 &&
+          lockedThrough !== "" &&
+          operation.through <= lockedThrough
+        ) {
+          // A lock only ever moves forward. Unlocking is a human decision, made in MMEX.
+          report.push({
+            code: "ALREADY_LOCKED",
+            message: `"${account.name}" is already locked through ${lockedThrough}; a lock can only move forward.`,
+          });
+          break;
+        }
+        let expected: Minor | undefined;
+        try {
+          expected = parseDecimal(operation.reconciledBalance, account.places, { allowNegative: true });
+        } catch (error) {
+          if (!(error instanceof AmountError)) throw error;
+          report.push({ code: "INVALID_AMOUNT", message: error.message });
+          break;
+        }
+
+        // Every live transaction of this account up to the lock date, as it
+        // will be once the earlier operations of this batch are applied.
+        const accountKey = refKey(account.ref);
+        type Entry = { readonly label: string; readonly status: string; readonly flow: number };
+        const entries = new Map<string, Entry>();
+        if (account.row !== null) {
+          const accountId = account.row.ACCOUNTID;
+          for (const row of db.query<StoredTransaction & { day: string }>(
+            `SELECT t.*, date(t.TRANSDATE) day, 1 AS live FROM CHECKINGACCOUNT_V1 t
+              WHERE (t.ACCOUNTID = @id OR (UPPER(t.TRANSCODE) = 'TRANSFER' AND t.TOACCOUNTID = @id))
+                AND ${liveRows("t")} AND date(t.TRANSDATE) <= @through`,
+            { id: accountId, through: operation.through },
+          )) {
+            entries.set(`e:${row.TRANSID}`, {
+              label: `${row.day} transaction ${row.TRANSID}`,
+              status: normalizeStatus(row.STATUS),
+              flow: flowOfStored(row, accountId, account.places),
+            });
+          }
+        }
+        const flowOfResolved = (t: ResolvedTransaction): number => {
+          if (t.code === TRANSCODE.transfer) {
+            if (t.toAccount !== null && refKey(t.toAccount) === accountKey) return t.toAmount.units;
+            return refKey(t.account) === accountKey ? -t.amount.units : 0;
+          }
+          if (refKey(t.account) !== accountKey) return 0;
+          return t.code === TRANSCODE.deposit ? t.amount.units : -t.amount.units;
+        };
+        const touches = (t: ResolvedTransaction): boolean =>
+          refKey(t.account) === accountKey || (t.toAccount !== null && refKey(t.toAccount) === accountKey);
+        writes.forEach((write, position) => {
+          if (write.kind === "delete") entries.delete(`e:${write.id}`);
+          if (write.kind !== "add" && write.kind !== "edit") return;
+          const key = write.kind === "edit" ? `e:${write.id}` : `a:${position}`;
+          const t = write.transaction;
+          if (!touches(t) || t.date > operation.through || t.status === "V") {
+            entries.delete(key);
+            return;
+          }
+          entries.set(key, {
+            label: `${t.date} ${write.kind === "edit" ? `transaction ${write.id}` : "new transaction"}`,
+            status: t.status,
+            flow: flowOfResolved(t),
+          });
+        });
+
+        const open = [...entries.values()].filter((e) => e.status !== "R");
+        if (open.length > 0) {
+          report.push({
+            code: "NOT_RECONCILED",
+            message:
+              `${open.length} transaction(s) of "${account.name}" up to ${operation.through} would not be reconciled, ` +
+              `so the period cannot be closed: ${open
+                .slice(0, 5)
+                .map((e) => e.label)
+                .join(", ")}${open.length > 5 ? ", ..." : ""}.`,
+          });
+          break;
+        }
+        const initial =
+          account.row !== null
+            ? recoverMinor(account.row.INITIALBAL ?? 0, account.places).units
+            : account.initialBalance.units;
+        const reconciled = [...entries.values()].reduce((sum, e) => sum + e.flow, initial);
+        if (reconciled !== expected.units) {
+          report.push({
+            code: "BALANCE_MISMATCH",
+            message:
+              `The reconciled balance of "${account.name}" through ${operation.through} would be ` +
+              `${formatMinor({ units: reconciled, places: account.places })}, not ${operation.reconciledBalance}.`,
+          });
+          break;
+        }
+        summary =
+          `lock "${account.name}" through ${operation.through}: ${entries.size} reconciled transaction(s), ` +
+          `reconciled balance ${formatMinor(expected)} ${account.symbol}`;
+        pending.push({ kind: "lock_statement", account: account.ref, through: operation.through });
+        break;
+      }
+
       case "edit_transaction":
       case "delete_transaction": {
         transactionId = operation.transactionId;
@@ -1193,6 +1317,24 @@ export function prepareChanges(
     hash: createHash("sha256").update(JSON.stringify(finalWrites)).digest("hex"),
     writes: finalWrites,
   };
+}
+
+/** This account's side of a stored row (same rule as reconcile.ts flowFor and TrxData::account_flow). */
+export function flowOfStored(
+  row: Pick<StoredTransaction, "TRANSCODE" | "ACCOUNTID" | "TOACCOUNTID" | "TRANSAMOUNT" | "TOTRANSAMOUNT">,
+  accountId: number,
+  places: number,
+): number {
+  const code = row.TRANSCODE.toUpperCase();
+  if (code === "TRANSFER") {
+    if (row.ACCOUNTID === row.TOACCOUNTID) return 0;
+    if (row.TOACCOUNTID === accountId)
+      return recoverMinor(row.TOTRANSAMOUNT ?? row.TRANSAMOUNT, places).units;
+    return row.ACCOUNTID === accountId ? -recoverMinor(row.TRANSAMOUNT, places).units : 0;
+  }
+  if (row.ACCOUNTID !== accountId) return 0;
+  const amount = recoverMinor(row.TRANSAMOUNT, places).units;
+  return code === "DEPOSIT" ? amount : -amount;
 }
 
 function normalizeStatus(status: string | null): StatusKey {

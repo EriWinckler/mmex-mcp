@@ -47,7 +47,7 @@ const READ_TOOLS = [
   "mmex_spending_by_category",
   "mmex_transactions",
 ];
-const WRITE_TOOLS = ["mmex_commit_changes", "mmex_payees", "mmex_prepare_changes"];
+const WRITE_TOOLS = ["mmex_commit_changes", "mmex_payees", "mmex_prepare_changes", "mmex_reconcile"];
 
 async function toolsIn(write: boolean) {
   const { client, db } = await connect(false, write);

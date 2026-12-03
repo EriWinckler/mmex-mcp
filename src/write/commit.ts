@@ -435,6 +435,13 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
           id(write.payee),
         );
         break;
+      case "lock_statement":
+        // MMEX's "statement locked" account setting: nothing dated on or
+        // before STATEMENTDATE may change (src/data/AccountData.h:76-80).
+        tx.prepare(
+          "UPDATE ACCOUNTLIST_V1 SET STATEMENTLOCKED = 1, STATEMENTDATE = ? WHERE ACCOUNTID = ?",
+        ).run(write.through, id(write.account));
+        break;
       case "set_initial_date":
         tx.prepare("UPDATE ACCOUNTLIST_V1 SET INITIALDATE = ? WHERE ACCOUNTID = ?").run(
           write.date,

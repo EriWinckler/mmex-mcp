@@ -67,6 +67,7 @@ export interface AccountRow {
   readonly STATUS: string | null;
   readonly CURRENCYID: number;
   readonly INITIALDATE: string | null;
+  readonly INITIALBAL: number | null;
   readonly STATEMENTLOCKED: number | null;
   readonly STATEMENTDATE: string | null;
 }

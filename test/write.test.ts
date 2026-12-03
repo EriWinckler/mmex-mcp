@@ -1151,3 +1151,31 @@ describe("mmex_database_info with MMEX-shaped dates", () => {
     db.close();
   });
 });
+
+describe("previews a person can approve", () => {
+  it("spells out what an edit changes", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { preview } = h.prepare([
+      {
+        op: "edit_transaction",
+        transactionId: 10,
+        set: { amount: "26.50", notes: "fixed", category: "Food" },
+      },
+    ]);
+    h.close();
+    expect(preview.operations[0]?.summary).toBe(
+      'edit transaction 10 (withdrawal, Checking, Market, 2026-02-10): amount 25.00 -> 26.50; category Food:Groceries -> Food; notes "" -> "fixed"',
+    );
+  });
+
+  it("describes a delete by what it is", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { preview } = h.prepare([{ op: "delete_transaction", transactionId: 10 }]);
+    h.close();
+    expect(preview.operations[0]?.summary).toBe(
+      "delete transaction 10 (withdrawal 25.00 USD, Checking, Market, Food:Groceries, 2026-02-10); MMEX empties its trash after its own retention period",
+    );
+  });
+});

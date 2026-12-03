@@ -898,12 +898,39 @@ export function prepareChanges(
         }
         if (report.length > 0) break;
 
+        // What the stored row is, in words: a person approves this preview, and
+        // "edit transaction 1796256468448855" tells them nothing.
+        const isTransferRow = row.TRANSCODE.toUpperCase() === "TRANSFER";
+        const storedPayee =
+          !isTransferRow && row.PAYEEID !== null && row.PAYEEID > 0
+            ? payeesById.get(row.PAYEEID)?.name
+            : undefined;
+        const counterpart = isTransferRow ? `-> ${oldTo?.name ?? "?"}` : (storedPayee ?? "(no payee)");
+        const storedSplitCount =
+          db.queryOne<{ n: number }>("SELECT COUNT(*) n FROM SPLITTRANSACTIONS_V1 WHERE TRANSID = ?", [
+            row.TRANSID,
+          ])?.n ?? 0;
+        const storedCategory =
+          storedSplitCount > 0
+            ? "(split)"
+            : row.CATEGID !== null && row.CATEGID > 0
+              ? (categoriesById.get(row.CATEGID)?.fullName ?? `(category ${row.CATEGID})`)
+              : "(no category)";
+        const storedAmountText = oldFrom
+          ? formatMinor(recoverMinor(row.TRANSAMOUNT, oldFrom.places))
+          : String(row.TRANSAMOUNT);
+        const kind = row.TRANSCODE.toLowerCase();
+
         if (operation.op === "delete_transaction") {
           pending.push({ kind: "delete", id: row.TRANSID });
           applyStoredFlows(row, -1);
-          summary += ` (${oldDate}); MMEX empties its trash after its own retention period`;
+          summary =
+            `delete transaction ${row.TRANSID} (${kind} ${storedAmountText} ${oldFrom?.symbol ?? "?"}, ` +
+            `${oldFrom?.name ?? "?"}, ${counterpart}, ${storedCategory}, ${oldDate}); ` +
+            "MMEX empties its trash after its own retention period";
           break;
         }
+        summary = `edit transaction ${row.TRANSID} (${kind}, ${oldFrom?.name ?? "?"}, ${counterpart}, ${oldDate})`;
 
         // Edit: rebuild the whole row from the stored values plus `set`, then
         // validate and encode it exactly like a new one, so derived columns
@@ -998,6 +1025,51 @@ export function prepareChanges(
           payeeFor,
         );
         if (resolved !== null) {
+          const nameOfPayee = (ref: Ref | null): string =>
+            ref === null
+              ? "(none)"
+              : ([...payees.values(), ...pendingPayees].find((p) => refKey(p.ref) === refKey(ref))?.name ??
+                "?");
+          const nameOfCategory = (ref: Ref | null): string =>
+            ref === null
+              ? "(no category)"
+              : ([...categories.values()].find((c) => refKey(c.ref) === refKey(ref))?.fullName ?? "?");
+          const changes: string[] = [];
+          const change = (label: string, from: string, to: string): void => {
+            if (from !== to) changes.push(`${label} ${from} -> ${to}`);
+          };
+          const quoted = (text: string): string => JSON.stringify(text);
+          const storedTime = /^\d{2}:\d{2}:\d{2}$/.test(time) ? time : DEFAULT_TIME;
+          change("date", oldDate, resolved.date);
+          change("time", storedTime, resolved.time);
+          change("account", oldFrom.name, lookupRef(resolved.account).name);
+          if (resolved.toAccount !== null)
+            change("to account", oldTo?.name ?? "?", lookupRef(resolved.toAccount).name);
+          change("amount", storedAmountText, formatMinor(resolved.amount));
+          if (code === TRANSCODE.transfer && oldTo !== undefined) {
+            change(
+              "to amount",
+              formatMinor(recoverMinor(row.TOTRANSAMOUNT ?? row.TRANSAMOUNT, oldTo.places)),
+              formatMinor(resolved.toAmount),
+            );
+          }
+          if (code !== TRANSCODE.transfer)
+            change("payee", storedPayee ?? "(none)", nameOfPayee(resolved.payee));
+          if (set.splits !== undefined && resolved.splits.length > 0) {
+            changes.push(
+              `${storedSplitCount > 0 ? "splits replaced" : `category ${storedCategory} -> split`}: ` +
+                resolved.splits
+                  .map((part) => `${nameOfCategory(part.category)} ${formatMinor(part.amount)}`)
+                  .join(", "),
+            );
+          } else if (resolved.splits.length === 0) {
+            change("category", storedCategory, nameOfCategory(resolved.category));
+          }
+          change("number", quoted(row.TRANSACTIONNUMBER ?? ""), quoted(resolved.number));
+          change("notes", quoted(row.NOTES ?? ""), quoted(resolved.notes));
+          change("status", quoted(normalizeStatus(row.STATUS)), quoted(resolved.status));
+          summary += changes.length > 0 ? `: ${changes.join("; ")}` : ": no changes";
+
           // Splits are rewritten only when the edit changes them: rewriting
           // unchanged parts would give them new ids and drop their tags.
           pending.push({

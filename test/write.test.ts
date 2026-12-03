@@ -1249,7 +1249,7 @@ describe("reconciliation and statement lock", () => {
       { op: "edit_transaction", transactionId: 52, set: { status: "R", date: "2026-03-06" } },
       { op: "edit_transaction", transactionId: 53, set: { status: "R", amount: "30.00" } },
       { op: "edit_transaction", transactionId: 56, set: { status: "R" } },
-      { op: "delete_transaction", transactionId: 54 },
+      // 54 is reported as a possible duplicate, never deleted automatically.
       // What MMEX's reconcile dialog keeps on Done; it never locks anything.
       { op: "record_statement_balance", account: "Savings", endingBalance: "994.11" },
     ]);
@@ -1286,7 +1286,11 @@ describe("reconciliation and statement lock", () => {
     // Row 55 (not on the statement) is still open: the period cannot close.
     expect(codes([...fixes, addFee, lock])).toEqual(["NOT_RECONCILED"]);
     // Resolving them, but with the wrong closing balance.
-    const resolve: Operation[] = [{ op: "edit_transaction", transactionId: 55, set: { date: "2026-04-02" } }];
+    // The user's decisions: 54 really is a duplicate, 55 belongs to April.
+    const resolve: Operation[] = [
+      { op: "delete_transaction", transactionId: 54 },
+      { op: "edit_transaction", transactionId: 55, set: { date: "2026-04-02" } },
+    ];
     expect(
       codes([...fixes, addFee, ...resolve, { ...lock, reconciledBalance: "990.00" } as Operation]),
     ).toEqual(["BALANCE_MISMATCH"]);
@@ -1437,5 +1441,104 @@ describe("the reconcile dialog's remembered ending balance", () => {
     expect(
       rows(path, "SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'RECONCILE_ACCOUNT_2_END_BALANCE'"),
     ).toEqual([{ INFOVALUE: "$1,234.50" }]);
+  });
+});
+
+describe("final review: reconciliation suggests only what is certain", () => {
+  const seed = (rowsSql: string) =>
+    makeDb(
+      "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES," +
+        "CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES " +
+        rowsSql +
+        ";",
+    );
+  const run = async (path: string, lines: { date: string; amount: string; reference?: string }[]) => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const h = harness(path);
+    const result = reconcileStatement(h.db, h.context.current(), {
+      account: "Savings",
+      from: "2026-03-01",
+      to: "2026-03-31",
+      lines,
+    });
+    return { h, result };
+  };
+
+  it("never matches a reference to a row going the other way", async () => {
+    const path = seed(
+      "(80,2,-1,1,'Withdrawal',50.00,'','','paid REF123456',2,'2026-03-05T12:00:00','','',-1,50.00,-1)",
+    );
+    const { h, result } = await run(path, [{ date: "2026-03-05", amount: "50.00", reference: "REF123456" }]);
+    h.close();
+    expect(result.matches).toEqual([]);
+    expect(result.missing.map((m) => m.line)).toEqual([0]);
+    expect(result.notOnStatement.map((u) => u.transactionId)).toEqual([80]);
+  });
+
+  it("never moves a row reconciled in an earlier period", async () => {
+    const path = seed("(81,2,-1,1,'Withdrawal',5.00,'R','','',2,'2026-02-27T12:00:00','','',-1,5.00,-1)");
+    const { h, result } = await run(path, [{ date: "2026-03-01", amount: "-5.00" }]);
+    h.close();
+    expect(result.matches).toEqual([]);
+    expect(result.missing.map((m) => m.line)).toEqual([0]);
+    expect(result.reconciledOpening.units).toBe(-500);
+  });
+
+  it("reports a possible duplicate but never suggests deleting it", async () => {
+    const path = seed(
+      "(82,2,-1,1,'Withdrawal',5.00,'','','',2,'2026-03-28T12:00:00','','',-1,5.00,-1)," +
+        "(83,2,-1,1,'Withdrawal',5.00,'','','',2,'2026-03-31T12:00:00','','',-1,5.00,-1)",
+    );
+    const { h, result } = await run(path, [{ date: "2026-03-28", amount: "-5.00" }]);
+    h.close();
+    expect(result.duplicates.map((u) => [u.transactionId, u.duplicateOf])).toEqual([[83, 82]]);
+    expect(result.suggestedOperations.some((o) => o.op === "delete_transaction")).toBe(false);
+  });
+
+  it("suggests only edits that can be applied: incoming transfers, splits, linked rows", async () => {
+    const path = seed(
+      "(84,3,2,-1,'Transfer',100.00,'','','',4,'2026-03-10T12:00:00','','',-1,110.00,-1)," + // EUR -> Savings (USD), 110 in
+        "(85,2,-1,1,'Withdrawal',30.00,'','','',-1,'2026-03-12T12:00:00','','',-1,30.00,-1)," + // split parent
+        "(86,2,-1,1,'Withdrawal',7.00,'','','',2,'2026-03-14T12:00:00','','',-1,7.00,-1)",
+    );
+    raw(
+      path,
+      `INSERT INTO SPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (120,85,2,20,''),(121,85,1,10,'');
+               INSERT INTO TRANSLINK_V1 (TRANSLINKID, CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID) VALUES (9,86,'Asset',1);`,
+    );
+    const { h, result } = await run(path, [
+      { date: "2026-03-10", amount: "112.00" }, // incoming transfer, bank says 112.00
+      { date: "2026-03-12", amount: "-31.00" }, // split, bank says 31.00
+      { date: "2026-03-14", amount: "-7.00" }, // linked to an asset
+    ]);
+    const edits = result.suggestedOperations.filter((o) => o.op === "edit_transaction");
+    expect(edits).toEqual([
+      { op: "edit_transaction", transactionId: 84, set: { status: "R", toAmount: "112.00" } },
+    ]);
+    expect(result.notes.join(" ")).toMatch(/85.*split/);
+    expect(result.notes.join(" ")).toMatch(/86.*stock or asset/);
+    // And what it does suggest prepares cleanly.
+    expect(h.prepare([...result.suggestedOperations]).preview.committable).toBe(true);
+    h.close();
+  });
+
+  it("does not touch payees' remembered categories when only the status changes", () => {
+    const path = makeDb("UPDATE PAYEE_V1 SET CATEGID = 1 WHERE PAYEEID = 1;");
+    const h = harness(path);
+    const { preview } = h.prepare([{ op: "edit_transaction", transactionId: 10, set: { status: "R" } }]);
+    h.close();
+    // MMEX's reconcile dialog and 'mark as' save the status only (src/dialog/ReconcileDialog.cpp:920-936).
+    expect(preview.payeeCategoryUpdates).toEqual([]);
+  });
+
+  it("never lets two locks in one batch move a lock backward", () => {
+    const path = makeDb();
+    const h = harness(path);
+    const { preview } = h.prepare([
+      { op: "lock_statement", account: "Old", through: "2026-03-31", reconciledBalance: "0" },
+      { op: "lock_statement", account: "Old", through: "2026-03-01", reconciledBalance: "0" },
+    ]);
+    h.close();
+    expect(preview.operations[1]?.problems.map((p) => p.code)).toEqual(["ALREADY_LOCKED"]);
   });
 });

@@ -165,3 +165,42 @@ describe("currency text as Money Manager EX writes it", () => {
     expect(currencyText({ units: -600965, places: 2 }, brl, "en_US.UTF-8")).toBe("R$-6,009.65");
   });
 });
+
+describe("final review: currency text MMEX can always read back", () => {
+  const mmexParse = (text: string, decimalPoint: string, groupSeparator: string): number => {
+    let s = text.replace(/[^0-9.,+\-/*()]/g, "");
+    if (groupSeparator !== "") s = s.split(groupSeparator).join("");
+    if (decimalPoint !== "") s = s.split(decimalPoint).join(".");
+    return Number(s);
+  };
+  // With a LOCALE, MMEX reads back with that locale's marks; ASCII digits and '-' are all it keeps.
+  const localeParse = (text: string, decimal: string, group: string) => mmexParse(text, decimal, group);
+
+  it("keeps the minus sign and ASCII digits whatever the LOCALE", async () => {
+    const { currencyText } = await import("../src/write/rows.js");
+    const kr = { prefix: "", suffix: " kr", decimalPoint: ",", groupSeparator: " " };
+    const sv = currencyText({ units: -123456, places: 2 }, kr, "sv_SE");
+    expect(sv).not.toMatch(/−/);
+    expect(localeParse(sv, ",", "")).toBe(-1234.56);
+    const ar = currencyText({ units: -123456, places: 2 }, { ...kr, suffix: "" }, "ar_EG");
+    // Latin digits and ASCII marks only (direction marks are stripped by MMEX's reader).
+    expect(ar).not.toMatch(/[\u0660-\u0669\u06f0-\u06f9\u2212]/);
+    expect(localeParse(ar, ".", ",")).toBe(-1234.56);
+  });
+
+  it("falls back to the currency's own marks for a locale the runtime does not know", async () => {
+    const { currencyText } = await import("../src/write/rows.js");
+    const brl = { prefix: "R$", suffix: "", decimalPoint: ".", groupSeparator: " " };
+    expect(currencyText({ units: -600965, places: 2 }, brl, "xx_YY")).toBe("R$-6 009.65");
+  });
+});
+
+describe("final review: file identity at full precision", () => {
+  it("keeps device and inode as exact strings (64-bit NTFS ids exceed 2^53)", async () => {
+    const { fileIdentityOf } = await import("../src/db/connection.js");
+    const id = fileIdentityOf(process.execPath);
+    expect(typeof id.dev).toBe("string");
+    expect(typeof id.ino).toBe("string");
+    expect(id.ino).toMatch(/^\d+$/);
+  });
+});

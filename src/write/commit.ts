@@ -11,7 +11,13 @@
  ********************************************************/
 
 import type Database from "better-sqlite3";
-import { fileIdentityOf, type MmexDatabase, openWriter, VERIFIED_SCHEMA_VERSIONS } from "../db/connection.js";
+import {
+  type FileIdentity,
+  fileIdentityOf,
+  type MmexDatabase,
+  openWriter,
+  VERIFIED_SCHEMA_VERSIONS,
+} from "../db/connection.js";
 import { log } from "../log/logger.js";
 import { accountBalances } from "../semantics/analytics.js";
 import { toStored } from "./amount.js";
@@ -209,7 +215,7 @@ function assertStillValid(ctx: CommitContext, dataVersion: number): void {
   // First: is the file at the path still the one every check below reads? A
   // restored backup or a sync client can swap it while the server runs, and the
   // read handle keeps reading the old one.
-  let current: { dev: number; ino: number };
+  let current: FileIdentity;
   try {
     current = fileIdentityOf(ctx.dbPath);
   } catch {

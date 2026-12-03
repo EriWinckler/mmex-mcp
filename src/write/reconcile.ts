@@ -14,7 +14,7 @@ import type { MmexDatabase } from "../db/connection.js";
 import { formatMinor, type Minor, recoverMinor } from "../money/money.js";
 import { liveRows } from "../semantics/rules.js";
 import { parseDecimal } from "./amount.js";
-import type { AccountRow } from "./guards.js";
+import { type AccountRow, isLinked } from "./guards.js";
 import type { Operation } from "./operations.js";
 import { type Caches, flowOfStored, fold } from "./plan.js";
 
@@ -115,6 +115,7 @@ interface Row {
   readonly PAYEENAME: string | null;
   readonly TOACCOUNTNAME: string | null;
   readonly FROMACCOUNTNAME: string | null;
+  readonly SPLITCOUNT: number;
 }
 
 const DAY = 86_400_000;
@@ -157,7 +158,8 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
     .query<Row>(
       `SELECT t.TRANSID, date(t.TRANSDATE) day, t.TRANSCODE, t.STATUS, t.NOTES, t.TRANSACTIONNUMBER, t.ACCOUNTID,
               t.TOACCOUNTID, t.TRANSAMOUNT, t.TOTRANSAMOUNT, p.PAYEENAME, ta.ACCOUNTNAME AS TOACCOUNTNAME,
-              fa.ACCOUNTNAME AS FROMACCOUNTNAME
+              fa.ACCOUNTNAME AS FROMACCOUNTNAME,
+              (SELECT COUNT(*) FROM SPLITTRANSACTIONS_V1 s WHERE s.TRANSID = t.TRANSID) AS SPLITCOUNT
          FROM CHECKINGACCOUNT_V1 t
          LEFT JOIN PAYEE_V1 p ON p.PAYEEID = t.PAYEEID
          LEFT JOIN ACCOUNTLIST_V1 ta ON ta.ACCOUNTID = t.TOACCOUNTID
@@ -180,6 +182,7 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
       };
     });
 
+  const inPeriod = (day: string): boolean => day >= input.from && day <= input.to;
   const used = new Set<number>();
   const matchOf = new Map<number, { row: (typeof rows)[number]; kind: MatchKind }>();
   const pass = (
@@ -188,8 +191,16 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
   ): void => {
     for (const line of lines) {
       if (matchOf.has(line.index)) continue;
+      // A row already reconciled in another period belongs to that period's
+      // statement: matching it here would move it and break that reconciliation.
       const candidate = rows
-        .filter((row) => !used.has(row.TRANSID) && accept(line, row))
+        .filter(
+          (row) =>
+            !used.has(row.TRANSID) &&
+            (inPeriod(row.day) || (row.STATUS ?? "").toUpperCase() !== "R") &&
+            Math.sign(row.cents) === Math.sign(line.cents) &&
+            accept(line, row),
+        )
         .sort((a, b) => days(a.day, line.date) - days(b.day, line.date) || a.TRANSID - b.TRANSID)[0];
       if (candidate !== undefined) {
         used.add(candidate.TRANSID);
@@ -335,17 +346,44 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
     );
   }
 
+  // Only edits that are certain and that prepare cleanly. Everything else is a
+  // note for the user: nothing is ever deleted or guessed on their behalf.
   const suggestedOperations: Operation[] = [];
   for (const match of matches) {
-    const set: { status: "R"; date?: string; amount?: string } = { status: "R" };
+    const row = rows.find((r) => r.TRANSID === match.transactionId);
+    if (row === undefined) continue;
+    if (isLinked(db, row)) {
+      notes.push(
+        `Transaction ${row.TRANSID} is tied to a stock or asset; reconcile it in Money Manager EX (write mode does not edit those).`,
+      );
+      continue;
+    }
+    const amountDiffers = match.amount.units !== match.statementAmount.units;
+    if (amountDiffers && row.SPLITCOUNT > 0) {
+      notes.push(
+        `Transaction ${row.TRANSID} is split and the statement shows ${formatMinor(match.statementAmount)}: ` +
+          "adjust its parts (edit_transaction with splits) before marking it reconciled.",
+      );
+      continue;
+    }
+    const set: { status: "R"; date?: string; amount?: string; toAmount?: string } = { status: "R" };
     if (match.date !== match.statementDate) set.date = match.statementDate;
-    if (match.amount.units !== match.statementAmount.units)
-      set.amount = formatMinor(minor(Math.abs(match.statementAmount.units)));
-    if (match.alreadyReconciled && set.date === undefined && set.amount === undefined) continue;
+    if (amountDiffers) {
+      const corrected = formatMinor(minor(Math.abs(match.statementAmount.units)));
+      // A transfer INTO this account is recorded on its TOTRANSAMOUNT side.
+      const incoming = row.TRANSCODE.toUpperCase() === "TRANSFER" && row.TOACCOUNTID === account.ACCOUNTID;
+      if (incoming) set.toAmount = corrected;
+      else set.amount = corrected;
+    }
+    if (match.alreadyReconciled && set.date === undefined && !amountDiffers) continue;
     suggestedOperations.push({ op: "edit_transaction", transactionId: match.transactionId, set });
   }
-  for (const duplicate of duplicates)
-    suggestedOperations.push({ op: "delete_transaction", transactionId: duplicate.transactionId });
+  if (duplicates.length > 0) {
+    notes.push(
+      "Possible duplicates are listed for the user to check (a purchase the bank posted after the period looks the " +
+        "same); nothing is deleted automatically.",
+    );
+  }
   // MMEX's dialog, on Done: statuses become Reconciled and the ending balance is
   // remembered. It never locks the period; that is a separate account setting.
   suggestedOperations.push({

@@ -131,13 +131,19 @@ export function currencyText(
   };
   const tag = locale?.trim().split(/[.@]/)[0]?.replace("_", "-");
   let body: string | undefined;
-  if (tag) {
-    try {
-      body = new Intl.NumberFormat(tag, options).format(value);
-    } catch {
-      body = undefined; // An unknown locale falls back to the currency's marks, as MMEX does.
+  if (tag && Intl.NumberFormat.supportedLocalesOf(tag).length > 0) {
+    // MMEX's fmt "{:L}" localizes only the separators: digits and the minus sign stay
+    // ASCII, which is also all its reader keeps. So: Latin digits, ASCII minus.
+    const formatter = new Intl.NumberFormat(`${tag}-u-nu-latn`, options);
+    const decimal = formatter.formatToParts(1.5).find((part) => part.type === "decimal")?.value ?? ".";
+    body = formatter.format(value).replace(/\u2212/g, "-");
+    if (decimal !== "." && decimal !== ",") {
+      // A decimal mark MMEX's reader cannot see (e.g. U+066B) would multiply the amount;
+      // plain ASCII with '.' is what that reader turns back into the same number.
+      body = (value < 0 ? "-" : "") + Math.abs(amount.units / 10 ** amount.places).toFixed(amount.places);
     }
   }
+  // No LOCALE, or one the runtime does not know: MMEX then uses the currency's own marks.
   if (body === undefined) {
     const decimal = format.decimalPoint === "" ? "." : format.decimalPoint;
     body = new Intl.NumberFormat("en-US", options)

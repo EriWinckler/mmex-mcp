@@ -121,8 +121,15 @@ export function prepareChanges(
         });
       }
       writes.push(...pending);
+      // MMEX remembers a payee's category when a transaction is saved from its dialog
+      // (TrxDialog.cpp:866-874), never when only the status changes: its reconcile
+      // dialog and "mark as" save the status alone (ReconcileDialog.cpp:920-936).
+      const statusOnly =
+        operation.op === "edit_transaction" && Object.keys(operation.set).every((key) => key === "status");
       for (const write of pending) {
-        if (write.kind === "add" || write.kind === "edit") book.rememberPayeeCategory(write.transaction);
+        if ((write.kind === "add" || write.kind === "edit") && !statusOnly) {
+          book.rememberPayeeCategory(write.transaction);
+        }
       }
     }
     const isDuplicate = step.duplicateOf.length > 0;

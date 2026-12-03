@@ -95,14 +95,15 @@ export interface ReadOnlyProof {
 }
 
 export interface FileIdentity {
-  readonly dev: number;
-  readonly ino: number;
+  /** Exact decimal strings: NTFS file ids are 64-bit and lose their low bits as a JS number. */
+  readonly dev: string;
+  readonly ino: string;
 }
 
 /** Identity of whatever file is at `path` right now. Throws if there is none. */
 export function fileIdentityOf(path: string): FileIdentity {
-  const stat = statSync(path);
-  return { dev: stat.dev, ino: stat.ino };
+  const stat = statSync(path, { bigint: true });
+  return { dev: stat.dev.toString(), ino: stat.ino.toString() };
 }
 
 export interface SchemaCompatibility {

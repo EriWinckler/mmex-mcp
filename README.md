@@ -156,9 +156,14 @@ the opening balance plus the statement's net movement, and the result says so.
 
 Statement lines are matched by the bank's reference, then by date and amount, then
 by the same amount within three days, then by a different amount on the same day when
-that pairing is unambiguous. The result lists the lines missing from MMEX, duplicates,
-and MMEX transactions that are not on the statement, together with the operations
-that fix them. Those operations go through the same preview and approval.
+that pairing is unambiguous; a line is never matched to a transaction going the other
+way, nor to one already reconciled in another period. The result lists the lines
+missing from MMEX, possible duplicates, and MMEX transactions that are not on the
+statement, and suggests only the changes that are certain: marking matched
+transactions Reconciled and correcting their date or amount. Missing lines, possible
+duplicates, and anything that needs a judgement (a split whose parts must change, a
+stock or asset transaction) are left for you to decide, and everything goes through
+the same preview and approval.
 
 Like MMEX's dialog, a reconciliation marks the matched transactions Reconciled and
 remembers the statement's ending balance where MMEX's own reconcile dialog looks for
@@ -231,7 +236,7 @@ from the published reports, including two that lose data, are documented in
 ## Status
 
 Pre-1.0 and usable. The analytics tools, write mode and reconciliation are built and
-tested: 250 tests, run in CI on Linux, macOS and Windows with Node 22 and 24.
+tested: 262 tests, run in CI on Linux, macOS and Windows with Node 22 and 24.
 
 | | |
 |---|---|

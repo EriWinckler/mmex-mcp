@@ -58,8 +58,19 @@ export function planLockStatement(
     });
     return;
   }
-  const lockedThrough = (account.row?.STATEMENTDATE ?? "").slice(0, 10);
-  if ((account.row?.STATEMENTLOCKED ?? 0) > 0 && lockedThrough !== "" && operation.through <= lockedThrough) {
+  // The lock in force: the stored one, or a later one earlier in this same batch.
+  const stored =
+    (account.row?.STATEMENTLOCKED ?? 0) > 0 ? (account.row?.STATEMENTDATE ?? "").slice(0, 10) : "";
+  const lockedThrough = writes.reduce(
+    (latest, write) =>
+      write.kind === "lock_statement" &&
+      refKey(write.account) === refKey(account.ref) &&
+      write.through > latest
+        ? write.through
+        : latest,
+    stored,
+  );
+  if (lockedThrough !== "" && operation.through <= lockedThrough) {
     // A lock only ever moves forward. Unlocking is a human decision, made in MMEX.
     report.push({
       code: "ALREADY_LOCKED",

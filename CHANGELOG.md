@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `cross-spawn` (pulled in by the MCP SDK) updated from 7.0.6 to 7.1.2 for
+  GHSA-ghv9-86vm-4v8m, a command-injection advisory on Windows.
+
 - Updated `@modelcontextprotocol/sdk` to 1.32.2 and `zod` to 4.6.7, and
   refreshed the transitive `body-parser`, `qs` and `fast-uri`, clearing the
   high-severity advisories that `npm audit --omit=dev` reported against them.

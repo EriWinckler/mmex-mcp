@@ -11,18 +11,22 @@
  ********************************************************/
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { MmexDatabase } from "../db/connection.js";
-import { CategoryTree } from "../semantics/categories.js";
-import { CurrencyResolver } from "../semantics/currency.js";
 import { registerAnalyticsTools } from "../tools/analytics-tools.js";
 import { registerDatabaseInfo } from "../tools/database-info.js";
-import type { ServerContext } from "./context.js";
+import { registerWriteTools, WRITE_INSTRUCTIONS } from "../tools/write-tools.js";
+import { createContext, type ServerContext } from "./context.js";
 
 export const SERVER_NAME = "mmex-mcp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 export interface BuildOptions {
   readonly db: MmexDatabase;
   readonly redact?: boolean;
+  /**
+   * Write mode. Only when set are the write tools registered at all; without
+   * it the server is exactly the read-only server, tool for tool.
+   */
+  readonly write?: { readonly dbPath: string };
 }
 
 /**
@@ -32,18 +36,15 @@ export interface BuildOptions {
  * process, over an in-memory transport, without spawning a subprocess.
  */
 export function buildServer(options: BuildOptions): { server: McpServer; context: ServerContext } {
-  const context: ServerContext = {
-    db: options.db,
-    resolver: new CurrencyResolver(options.db),
-    tree: new CategoryTree(options.db),
-    redact: options.redact ?? false,
-  };
+  const context: ServerContext = createContext(options.db, options.redact ?? false);
 
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        "Read-only access to a Money Manager EX database.\n\n" +
+        (options.write
+          ? "Access to a Money Manager EX database, with write mode enabled.\n\n"
+          : "Read-only access to a Money Manager EX database.\n\n") +
         "Answer money questions with these tools only. Never query the .mmb file directly with " +
         "sqlite3, a SQLite library, or a shell, and do not compute figures yourself from raw rows. " +
         "Five traps in this schema each silently corrupt a hand-written query: transfers between " +
@@ -59,12 +60,14 @@ export function buildServer(options: BuildOptions): { server: McpServer; context
         "the cap. Do not add up the returned rows to get a total; that figure is short by " +
         "`coverage.other.amount`.\n\n" +
         "Call mmex_database_info first to see what period the data covers. If it returns a " +
-        "schemaWarning, tell the user before quoting any figure.",
+        "schemaWarning, tell the user before quoting any figure." +
+        (options.write ? WRITE_INSTRUCTIONS : ""),
     },
   );
 
-  registerDatabaseInfo(server, context);
+  registerDatabaseInfo(server, context, options.write !== undefined);
   registerAnalyticsTools(server, context);
+  if (options.write) registerWriteTools(server, context, options.write.dbPath);
 
   return { server, context };
 }

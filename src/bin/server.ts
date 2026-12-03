@@ -12,15 +12,15 @@
  ********************************************************/
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { boolFlag, parseArgs, stringFlag } from "../cli/args.js";
-import { ConfigError, loadConfig, requireDatabasePath } from "../config/config.js";
+import { assertWriteCompatible, ConfigError, loadConfig, requireDatabasePath } from "../config/config.js";
 import { MmexDatabaseError, openReadOnly } from "../db/connection.js";
 import { log } from "../log/logger.js";
 import { buildServer, SERVER_VERSION } from "../server/server.js";
 
-const USAGE = `mmex-mcp ${SERVER_VERSION}: read-only MCP server for Money Manager EX
+const USAGE = `mmex-mcp ${SERVER_VERSION}: MCP server for Money Manager EX, read-only by default
 
 Usage:
-  mmex-mcp [--db <file.mmb>] [--config <file>] [--snapshot] [--redact]
+  mmex-mcp [--db <file.mmb>] [--config <file>] [--snapshot] [--redact] [--write]
 
 Options:
   --db <file>      Path to the MMEX database.
@@ -30,19 +30,25 @@ Options:
                    Money Manager EX is running and holding the database.
   --redact         Replace payee, account, and category names with stable
                    placeholders in all output. Amounts are unchanged.
+  --write          Enable write mode: add, edit and delete transactions and
+                   create accounts, categories and payees, always through a
+                   preview that must be committed. Refuses while Money Manager
+                   EX has the file open, and backs the database up before
+                   every commit. Takes no value; cannot be combined with
+                   --snapshot or --redact. Also MMEX_MCP_WRITE=1.
   --version        Print the version
   --help           Show this message
 
 Settings resolve in this order: flags, then environment
-(MMEX_MCP_DB, MMEX_MCP_SNAPSHOT, MMEX_MCP_REDACT), then the config file,
-then defaults.
+(MMEX_MCP_DB, MMEX_MCP_SNAPSHOT, MMEX_MCP_REDACT, MMEX_MCP_WRITE), then the
+config file, then defaults. Write mode is never read from a config file.
 
 Register with Claude Code:
   claude mcp add mmex -- npx -y mmex-mcp --db ~/finances.mmb
 
-This server never writes to your database and never opens a network socket.
-Both are enforced in code and asserted by tests; mmex_database_info reports
-the live posture.
+Without --write this server never writes to your database. It never opens a
+network socket. Both are enforced in code and asserted by tests;
+mmex_database_info reports the live posture.
 
 No database yet? Generate one:
   npx mmex-fixture --out demo.mmb
@@ -60,19 +66,28 @@ async function main(): Promise<void> {
     return;
   }
 
+  const write = args.flags.get("write");
+  if (write !== undefined && write !== true) {
+    throw new ConfigError("--write takes no value. Use --write on its own, or leave it out.");
+  }
+
   const { config } = loadConfig({
     ...optional("configPath", stringFlag(args, "config")),
     ...optional("databasePath", stringFlag(args, "db")),
     ...(boolFlag(args, "snapshot") ? { snapshot: true } : {}),
     ...(boolFlag(args, "redact") ? { redact: true } : {}),
+    ...(write === true ? { write: true } : {}),
   });
+  assertWriteCompatible(config);
 
-  const db = openReadOnly(requireDatabasePath(config), { snapshot: config.database.snapshot });
+  const dbPath = requireDatabasePath(config);
+  const db = openReadOnly(dbPath, { snapshot: config.database.snapshot });
 
   // Counts and flags only. Never an amount, a payee, or a path.
   log.info("opened database", {
     snapshot: config.database.snapshot,
     redact: config.database.redact,
+    write: config.database.write,
     schemaVersion: db.schema.version,
     schemaVerified: db.schema.verified,
   });
@@ -80,7 +95,11 @@ async function main(): Promise<void> {
     log.warn(db.schema.warning);
   }
 
-  const { server } = buildServer({ db, redact: config.database.redact });
+  const { server } = buildServer({
+    db,
+    redact: config.database.redact,
+    ...(config.database.write ? { write: { dbPath } } : {}),
+  });
 
   // The snapshot copy is a full, readable copy of the user's finances, so it
   // must be removed on every way out, not only on the signals we thought of.

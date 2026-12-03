@@ -1,7 +1,7 @@
 {
   "name": "mmex-mcp",
-  "version": "0.1.0",
-  "description": "Read-only Model Context Protocol server for Money Manager EX (MMEX) databases. Aggregate-first tools that encode MMEX's financial semantics so an assistant gets transfers, splits, soft deletes and multi-currency right.",
+  "version": "0.2.0",
+  "description": "Model Context Protocol server for Money Manager EX (MMEX) databases, read-only by default with an opt-in, previewed write mode. Aggregate-first tools that encode MMEX's financial semantics so an assistant gets transfers, splits, soft deletes and multi-currency right.",
   "keywords": [
     "mcp",
     "model-context-protocol",

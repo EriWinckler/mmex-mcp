@@ -12,7 +12,7 @@
 import { basename } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { liveRows } from "../semantics/rules.js";
+import { liveRows, transactionDate } from "../semantics/rules.js";
 import type { ServerContext } from "../server/context.js";
 
 const outputSchema = {
@@ -44,6 +44,12 @@ const outputSchema = {
     queryOnly: z.boolean().describe("Whether PRAGMA query_only is set."),
     redacting: z.boolean().describe("Whether names are replaced with placeholders in output."),
     networkAccess: z.literal(false).describe("This server opens no sockets."),
+    writeMode: z
+      .boolean()
+      .describe(
+        "True only when the server was started with --write (or MMEX_MCP_WRITE). The connection used for " +
+          "reading stays read-only either way; writes go through mmex_commit_changes on a separate, short-lived one.",
+      ),
   }),
   contents: z.object({
     accounts: z.number().int(),
@@ -67,7 +73,7 @@ const outputSchema = {
   }),
 };
 
-export function registerDatabaseInfo(server: McpServer, context: ServerContext): void {
+export function registerDatabaseInfo(server: McpServer, context: ServerContext, writeMode = false): void {
   server.registerTool(
     "mmex_database_info",
     {
@@ -88,7 +94,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
 
       const accounts = db.queryOne<{ n: number }>("SELECT COUNT(*) n FROM ACCOUNTLIST_V1");
       const live = db.queryOne<{ n: number; lo: string | null; hi: string | null }>(
-        `SELECT COUNT(*) n, MIN(TRANSDATE) lo, MAX(TRANSDATE) hi FROM CHECKINGACCOUNT_V1
+        `SELECT COUNT(*) n, MIN(${transactionDate("CHECKINGACCOUNT_V1")}) lo, MAX(${transactionDate("CHECKINGACCOUNT_V1")}) hi FROM CHECKINGACCOUNT_V1
          WHERE ${liveRows("CHECKINGACCOUNT_V1")}`,
       );
       const excluded = db.queryOne<{ n: number }>(
@@ -99,7 +105,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
         "SELECT CURRENCY_SYMBOL FROM CURRENCYFORMATS_V1 ORDER BY CURRENCYID",
       );
 
-      const baseId = db.info.get("basecurrencyid");
+      const baseId = db.liveInfo().get("basecurrencyid");
       const base = baseId
         ? db.queryOne<{ CURRENCY_SYMBOL: string }>(
             "SELECT CURRENCY_SYMBOL FROM CURRENCYFORMATS_V1 WHERE CURRENCYID = ?",
@@ -126,6 +132,7 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
           queryOnly: proof.queryOnly,
           redacting: redact,
           networkAccess: false as const,
+          writeMode,
         },
         contents: {
           accounts: accounts?.n ?? 0,
@@ -145,7 +152,8 @@ export function registerDatabaseInfo(server: McpServer, context: ServerContext):
               `${structuredContent.contents.accounts} accounts, ` +
               `${structuredContent.contents.liveTransactions} transactions ` +
               `(${structuredContent.contents.earliestDate ?? "?"} to ${structuredContent.contents.latestDate ?? "?"}), ` +
-              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}`,
+              `base ${structuredContent.database.baseCurrency ?? "?"}, read-only: ${structuredContent.safety.readOnly}` +
+              (writeMode ? ", write mode: on" : ""),
           },
         ],
         structuredContent,

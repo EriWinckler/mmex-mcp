@@ -75,6 +75,7 @@ const databaseSchema = z
     snapshot: z.boolean().default(false),
     redact: z.boolean().default(false),
   })
+  .strict()
   .prefault({});
 
 const configFileSchema = z
@@ -85,6 +86,19 @@ const configFileSchema = z
   .strict();
 
 export type MmexConfig = z.infer<typeof configFileSchema>;
+
+/**
+ * The settings the server runs with: the file schema plus `database.write`.
+ *
+ * `write` is deliberately absent from the file schema. A config file is
+ * discovered from the working directory first, so honoring a `write` key there
+ * would let any folder an MCP client happens to start in turn on writes to the
+ * user's financial database. Write mode comes only from the `--write` flag or
+ * the MMEX_MCP_WRITE environment variable.
+ */
+export type ResolvedConfig = Omit<MmexConfig, "database"> & {
+  database: MmexConfig["database"] & { write: boolean };
+};
 
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
@@ -152,12 +166,14 @@ export interface ConfigOverrides {
   readonly databasePath?: string;
   readonly snapshot?: boolean;
   readonly redact?: boolean;
+  /** From the bare `--write` flag. Never read from a config file. */
+  readonly write?: boolean;
   readonly provider?: string;
   readonly model?: string;
 }
 
 export interface LoadedConfig {
-  readonly config: MmexConfig;
+  readonly config: ResolvedConfig;
   /** Which file it came from, or null when only defaults and env were used. */
   readonly sourcePath: string | null;
 }
@@ -165,6 +181,7 @@ export interface LoadedConfig {
 export function loadConfig(overrides: ConfigOverrides = {}): LoadedConfig {
   const { data, path } = readConfigFile(overrides.configPath);
   rejectInlineSecrets(data, path);
+  rejectWriteInFile(data, path);
 
   let parsed: MmexConfig;
   try {
@@ -180,11 +197,12 @@ export function loadConfig(overrides: ConfigOverrides = {}): LoadedConfig {
   const env = process.env;
   const databasePath = overrides.databasePath ?? env.MMEX_MCP_DB ?? parsed.database.path;
 
-  const config: MmexConfig = {
+  const config: ResolvedConfig = {
     database: {
       ...(databasePath !== undefined ? { path: expandHome(databasePath) } : {}),
       snapshot: overrides.snapshot ?? envBool(env.MMEX_MCP_SNAPSHOT) ?? parsed.database.snapshot,
       redact: overrides.redact ?? envBool(env.MMEX_MCP_REDACT) ?? parsed.database.redact,
+      write: overrides.write ?? parseWriteEnv(env.MMEX_MCP_WRITE),
     },
     llm: {
       provider: parseProvider(overrides.provider ?? env.MMEX_MCP_LLM_PROVIDER) ?? parsed.llm.provider,
@@ -203,6 +221,48 @@ export function loadConfig(overrides: ConfigOverrides = {}): LoadedConfig {
   return { config, sourcePath: path };
 }
 
+/**
+ * MMEX_MCP_WRITE is parsed strictly, unlike the other boolean variables: a
+ * typo must not silently leave write mode off (or on). Empty or unset is off.
+ */
+function parseWriteEnv(value: string | undefined): boolean {
+  if (value === undefined || value.trim() === "") return false;
+  if (/^(1|true)$/i.test(value.trim())) return true;
+  if (/^(0|false)$/i.test(value.trim())) return false;
+  throw new ConfigError(`MMEX_MCP_WRITE must be 1, true, 0 or false; got "${value}".`);
+}
+
+/** A `write` key in a file is refused loudly rather than ignored or honored. */
+function rejectWriteInFile(data: unknown, path: string | null): void {
+  const database = (data as { database?: Record<string, unknown> } | undefined)?.database;
+  if (database !== undefined && database !== null && typeof database === "object" && "write" in database) {
+    throw new ConfigError(
+      `${path ?? "the config"} sets database.write. Write mode can only be enabled with --write or MMEX_MCP_WRITE, ` +
+        "never from a config file.",
+    );
+  }
+}
+
+/**
+ * Settings that cannot be combined with write mode, checked on the resolved
+ * values so environment variables and config files are covered too.
+ *
+ * A snapshot is a temporary copy that is deleted on exit, so writes would be
+ * lost; redaction hides the names a write needs to show in its preview.
+ */
+export function assertWriteCompatible(config: ResolvedConfig): void {
+  if (!config.database.write) return;
+  const conflicts = [
+    ...(config.database.snapshot ? ["--snapshot (or MMEX_MCP_SNAPSHOT / database.snapshot)"] : []),
+    ...(config.database.redact ? ["--redact (or MMEX_MCP_REDACT / database.redact)"] : []),
+  ];
+  if (conflicts.length > 0) {
+    throw new ConfigError(
+      `--write cannot be combined with ${conflicts.join(" or ")}. Turn those off to write.`,
+    );
+  }
+}
+
 function pickModel(model: string | undefined): { model?: string } {
   return model !== undefined ? { model } : {};
 }
@@ -219,7 +279,7 @@ function envBool(value: string | undefined): boolean | undefined {
 }
 
 /** Absolute path to the database, or a clear error explaining every way to set it. */
-export function requireDatabasePath(config: MmexConfig): string {
+export function requireDatabasePath(config: Pick<MmexConfig, "database">): string {
   const path = config.database.path;
   if (path === undefined || path === "") {
     throw new ConfigError(

@@ -46,7 +46,14 @@ export class CurrencyResolver {
   /** Currencies whose definition could not be read. Reported, not swallowed. */
   readonly unresolvable: number[] = [];
 
-  constructor(private readonly db: MmexDatabase) {
+  /**
+   * `info` defaults to the INFOTABLE values read when the database was opened;
+   * pass `db.liveInfo()` when rebuilding after the file changed.
+   */
+  constructor(
+    private readonly db: MmexDatabase,
+    info: ReadonlyMap<string, string> = db.info,
+  ) {
     for (const row of db.query<{
       CURRENCYID: number;
       CURRENCY_SYMBOL: string;
@@ -71,14 +78,14 @@ export class CurrencyResolver {
     }
 
     // INFOTABLE_V1.BASECURRENCYID, default -1 (src/model/PrefModel.cpp:260).
-    const rawBase = db.info.get("basecurrencyid");
+    const rawBase = info.get("basecurrencyid");
     const parsedBase = rawBase !== undefined && rawBase !== "" ? Number(rawBase) : Number.NaN;
     this.baseCurrencyId = Number.isFinite(parsedBase) ? parsedBase : -1;
 
     // INFOTABLE_V1.USECURRENCYHISTORY, default true. getBool accepts 1/TRUE and
     // 0/FALSE case-insensitively; anything else falls back to the default
     // (src/model/InfoModel.cpp:119).
-    const rawUse = db.info.get("usecurrencyhistory");
+    const rawUse = info.get("usecurrencyhistory");
     // Default true. Only an explicit 0/false turns it off; anything
     // unrecognized falls back to the default, matching getBool.
     this.useCurrencyHistory = rawUse === undefined ? true : !/^(0|false)$/i.test(rawUse.trim());

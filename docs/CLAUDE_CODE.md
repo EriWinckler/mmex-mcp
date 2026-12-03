@@ -7,7 +7,8 @@ money:
 claude mcp add mmex -- npx -y mmex-mcp --db ~/finances.mmb
 ```
 
-No API key. Claude Code is already the model.
+No API key. Claude Code is already the model. Add `--write` to that command if you
+also want Claude to record transactions for you; see *Write mode* below.
 
 > **Not on npm yet.** Until it is published, substitute a built checkout
 > everywhere `npx -y mmex-mcp` appears:
@@ -94,6 +95,49 @@ The config file holds the **name of an environment variable**, never a key:
 Writing `apiKey` into the file is rejected with an explicit error rather than
 silently ignored. Config files get committed, pasted into issues, and synced
 between machines. A key in one is a key leaked.
+
+## Write mode
+
+Register with `--write` to let Claude record transactions, for example from a
+bank statement or an invoice you paste or attach:
+
+```bash
+claude mcp add mmex -- npx -y mmex-mcp --db ~/finances.mmb --write
+```
+
+(`MMEX_MCP_WRITE=1` works too. A config file cannot enable it, and `--write`
+cannot be combined with `--snapshot` or `--redact`.)
+
+**Quit Money Manager EX first.** Writes are refused while MMEX has the file open,
+because MMEX keeps the data in memory and would not see them.
+
+A session then goes like this:
+
+```
+Here is my card statement for November. Add it to the "Visa" account.
+```
+
+Claude reads the statement, matches payees with `mmex_payees`, and calls
+`mmex_prepare_changes`, which writes nothing. It shows you the preview: each
+transaction, new payees and categories, possible duplicates of what is already
+in the database, and the account balances before and after. Check it, ask for
+changes, and say when it is right; only then does Claude call
+`mmex_commit_changes`. The database is backed up into `mmex-mcp-backups/` next
+to it before every commit.
+
+To reconcile, give Claude the statement ("reconcile Checking with this
+month's statement"). It calls `mmex_reconcile`, shows you what matches, what is
+missing, duplicated or not on the statement, and the balance check; you decide
+about the leftovers; the approved batch marks everything reconciled and remembers
+the statement's ending balance, as MMEX's reconcile dialog does. Locking the period
+is a separate request ("lock Checking through the 30th").
+
+If Claude reports `MMEX_OPEN`, quit Money Manager EX (or, after a crash, open
+the file in MMEX once and quit it normally). `STALE_PREVIEW` or
+`PREVIEW_EXPIRED` means the database changed or 30 minutes passed: Claude
+prepares again and shows you the new preview. `DB_REPLACED` means the file was
+swapped while the server ran (for example a restored backup): restart the MCP
+server (`/mcp`, reconnect) and ask again.
 
 ## Configuring a model for the eval harness
 

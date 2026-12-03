@@ -20,8 +20,13 @@ src/
                amounts.
   semantics/   MMEX's financial rules, cited to the application's C++ source.
                The heart of the project.
-  write/       Write mode: input schema, MMEX row encodings, live guards,
-               preview, commit, backups. Nothing here runs without --write.
+  write/       Write mode. Nothing here runs without --write.
+               operations.ts  input schema      rows.ts     MMEX row encodings
+               plan.ts        preview builder   book.ts     names/ids in a batch
+               plan-*.ts      one per operation resolve-transaction.ts, flows.ts
+               guards.ts      live safety checks
+               reconcile.ts   bank reconciliation
+               commit.ts      backup + checked transaction   backup.ts, store.ts
   tools/       MCP tool definitions. Each declares an outputSchema and
                annotations. Thin: call semantics, shape the result.
   server/      Builds the McpServer and registers tools. Split from bin/ so

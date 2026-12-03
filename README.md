@@ -69,13 +69,14 @@ Full details in [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md).
 | `mmex_categories` | The category tree, for turning a name into an id |
 | `mmex_database_info` | What is in this database, is the server actually read-only, and is write mode on |
 
-With `--write`, three more:
+With `--write`, four more:
 
 | Tool | Does |
 |---|---|
 | `mmex_prepare_changes` | Validates a batch of changes and returns a preview. Writes nothing |
 | `mmex_commit_changes` | Writes a previewed batch, exactly as previewed, in one transaction |
 | `mmex_payees` | Lists payees and the category MMEX remembers for each, to match statement lines |
+| `mmex_reconcile` | Compares a bank statement with an account and returns the fixes and the lock. Writes nothing |
 
 Every tool returns exact decimal amounts in your base currency, plus a `basis`
 block saying how the figure was produced: which rate date was used, and what was
@@ -128,6 +129,25 @@ To restore a backup: quit Money Manager EX, copy the backup over the database
 file, then restart the MCP server (in Claude Code, `/mcp` and reconnect), so it
 reads the restored file.
 
+### Reconciling with a bank statement
+
+`mmex_reconcile` does what Money Manager EX's reconcile dialog does, from the
+statement's lines: the opening balance is the account's reconciled balance before
+the period, and opening plus every statement line must equal the closing balance
+(when a statement shows no balance, as bank CSV exports often do, the closing
+balance is derived from opening plus the statement's net movement). It matches
+lines by the bank's reference, then by date and amount, then the same amount
+within three days, then the same day with a different amount, and reports
+statement lines missing from MMEX, duplicates, and MMEX rows the statement does
+not have. Its suggested fixes go through the same preview and approval.
+
+The batch ends with `lock_statement`, which sets MMEX's "statement locked" date to
+the statement's last day: nothing dated on or before it can be added, edited or
+deleted afterwards, by MMEX's own rules and by this server. It is refused unless
+every transaction of the account up to that day is reconciled and the reconciled
+balance equals the statement's, and it only moves forward: this server never
+unlocks a period. Unlocking is a deliberate act done in MMEX.
+
 Deleting moves a transaction to MMEX's trash; MMEX empties its trash after its
 own retention period (30 days by default) the next time it opens the file.
 Writing while MMEX is open is not supported; see the roadmap.
@@ -148,7 +168,7 @@ Early, but usable. The foundation, the six analytics tools and opt-in write mode
 | Answer-accuracy regression suite | Planned |
 | Encrypted `.emb` support | Planned |
 
-243 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
+248 tests, run in CI on Linux, macOS and Windows with Node 22 and 24. Typecheck and lint clean.
 
 ## Why the queries are not obvious
 

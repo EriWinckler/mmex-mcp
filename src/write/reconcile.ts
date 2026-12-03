@@ -118,6 +118,8 @@ interface Row {
 }
 
 const DAY = 86_400_000;
+/** Shorter references are only matched exactly against the transaction number. */
+const MIN_REFERENCE_LENGTH = 6;
 const days = (a: string, b: string): number => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
 const shift = (date: string, n: number): string =>
   new Date(Date.parse(date) + n * DAY).toISOString().slice(0, 10);
@@ -196,22 +198,40 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
     }
   };
   pass("reference", (line, row) => {
+    // A reference is searched for inside notes only when it is long enough to
+    // be an identifier: "1" is inside half the notes in any database.
     const ref = line.reference?.trim() ?? "";
+    if (ref === "" || days(row.day, line.date) > 3) return false;
     return (
-      ref !== "" &&
-      ((row.NOTES ?? "").includes(ref) || (row.TRANSACTIONNUMBER ?? "") === ref) &&
-      days(row.day, line.date) <= 3
+      (row.TRANSACTIONNUMBER ?? "") === ref ||
+      (ref.length >= MIN_REFERENCE_LENGTH && (row.NOTES ?? "").includes(ref))
     );
   });
   pass("exact", (line, row) => row.cents === line.cents && row.day === line.date);
   pass("date-differs", (line, row) => row.cents === line.cents && days(row.day, line.date) <= 3);
-  pass(
-    "amount-differs",
-    (line, row) =>
+  // Same day, different amount: only when it is the one unmatched line and the
+  // one unmatched row of that sign that day. With two candidates, a guess would
+  // propose editing the amount of the wrong transaction.
+  const unmatchedLines = (date: string, sign: number) =>
+    lines.filter((l) => !matchOf.has(l.index) && l.date === date && Math.sign(l.cents) === sign).length;
+  // Identical rows (same amount and payee) are one candidate: picking either is the same edit,
+  // and the other is then reported as its duplicate.
+  const unmatchedRows = (date: string, sign: number) =>
+    new Set(
+      rows
+        .filter((r) => !used.has(r.TRANSID) && r.day === date && Math.sign(r.cents) === sign)
+        .map((r) => `${r.cents}|${r.label}`),
+    ).size;
+  pass("amount-differs", (line, row) => {
+    const sign = Math.sign(line.cents);
+    return (
       row.day === line.date &&
-      Math.sign(row.cents) === Math.sign(line.cents) &&
-      Math.abs(row.cents - line.cents) <= Math.max(10 * 10 ** places, Math.abs(line.cents) / 10),
-  );
+      Math.sign(row.cents) === sign &&
+      Math.abs(row.cents - line.cents) <= Math.max(10 * 10 ** places, Math.abs(line.cents) / 10) &&
+      unmatchedLines(line.date, sign) === 1 &&
+      unmatchedRows(row.day, sign) === 1
+    );
+  });
 
   const matches: Match[] = [...matchOf.entries()]
     .sort(([a], [b]) => a - b)

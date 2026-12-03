@@ -1339,3 +1339,56 @@ describe("reconciliation and statement lock", () => {
     db.close();
   });
 });
+
+describe("reconciliation never guesses", () => {
+  const DAY = `
+    INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+        CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+      (60,2,-1,1,'Withdrawal',100.00,'','','invoice 2021-11',2,'2026-05-10T12:00:00','','',-1,100.00,-1),
+      (61,2,-1,1,'Withdrawal',95.00,'','','',2,'2026-05-10T12:00:00','','',-1,95.00,-1);
+  `;
+  it("does not treat a short reference as found inside unrelated notes", async () => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const path = makeDb(DAY);
+    const h = harness(path);
+    const result = reconcileStatement(h.db, h.context.current(), {
+      account: "Savings",
+      from: "2026-05-01",
+      to: "2026-05-31",
+      lines: [{ date: "2026-05-12", amount: "-40.00", reference: "1" }],
+    });
+    h.close();
+    expect(result.matches).toEqual([]);
+    expect(result.missing.map((m) => m.line)).toEqual([0]);
+  });
+
+  it("pairs a same-day amount difference only when the pairing is unambiguous", async () => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const path = makeDb(DAY);
+    const h = harness(path);
+    // Two MMEX rows on the 10th (100.00 and 95.00), one statement line of 97.00: no way to know which.
+    const ambiguous = reconcileStatement(h.db, h.context.current(), {
+      account: "Savings",
+      from: "2026-05-01",
+      to: "2026-05-31",
+      lines: [{ date: "2026-05-10", amount: "-97.00" }],
+    });
+    expect(ambiguous.matches).toEqual([]);
+    expect(ambiguous.notOnStatement.map((u) => u.transactionId)).toEqual([60, 61]);
+    // One of them matches exactly; the other is then the only candidate left.
+    const clear = reconcileStatement(h.db, h.context.current(), {
+      account: "Savings",
+      from: "2026-05-01",
+      to: "2026-05-31",
+      lines: [
+        { date: "2026-05-10", amount: "-95.00" },
+        { date: "2026-05-10", amount: "-101.00" },
+      ],
+    });
+    h.close();
+    expect(clear.matches.map((m) => [m.transactionId, m.kind])).toEqual([
+      [61, "exact"],
+      [60, "amount-differs"],
+    ]);
+  });
+});

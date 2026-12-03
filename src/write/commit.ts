@@ -19,7 +19,14 @@ import { createBackup, pruneBackups } from "./backup.js";
 import { MMEX_OPEN_HINT, WriteError } from "./errors.js";
 import { batchProblems, isMmexOpen } from "./guards.js";
 import { type BalanceChange, type Caches, type PlannedWrite, prepareChanges, type Ref } from "./plan.js";
-import { createIdGenerator, NONE, TAG_REFTYPE_SPLIT, TRANSCODE, utcStamp } from "./rows.js";
+import {
+  createIdGenerator,
+  NONE,
+  reconcileEndBalanceKey,
+  TAG_REFTYPE_SPLIT,
+  TRANSCODE,
+  utcStamp,
+} from "./rows.js";
 import type { PreviewStore } from "./store.js";
 
 export interface CommitContext {
@@ -289,6 +296,7 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
     maxId(tx, "PAYEE_V1", "PAYEEID"),
     maxId(tx, "CHECKINGACCOUNT_V1", "TRANSID"),
     maxId(tx, "SPLITTRANSACTIONS_V1", "SPLITTRANSID"),
+    maxId(tx, "INFOTABLE_V1", "INFOID"),
   );
   const nextId = createIdGenerator(floor);
   const createdIds = new Map<string, number>();
@@ -441,6 +449,21 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
         tx.prepare(
           "UPDATE ACCOUNTLIST_V1 SET STATEMENTLOCKED = 1, STATEMENTDATE = ? WHERE ACCOUNTID = ?",
         ).run(write.through, id(write.account));
+        {
+          // What ReconcileDialog::OnClose saves, so MMEX's own dialog starts from this
+          // statement next time (InfoModel::saveString: update by name, else insert).
+          const name = reconcileEndBalanceKey(id(write.account));
+          const updated = tx
+            .prepare("UPDATE INFOTABLE_V1 SET INFOVALUE = ? WHERE INFONAME = ? COLLATE NOCASE")
+            .run(write.endBalanceText, name);
+          if (updated.changes === 0) {
+            tx.prepare("INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (?, ?, ?)").run(
+              nextId(),
+              name,
+              write.endBalanceText,
+            );
+          }
+        }
         break;
       case "set_initial_date":
         tx.prepare("UPDATE ACCOUNTLIST_V1 SET INITIALDATE = ? WHERE ACCOUNTID = ?").run(

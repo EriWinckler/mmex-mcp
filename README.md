@@ -163,7 +163,9 @@ statement's last day: nothing dated on or before it can be added, edited or dele
 afterwards, under MMEX's own rules and this server's. The lock is refused unless every
 transaction of the account up to that day is reconciled and the reconciled balance
 equals the statement's. A lock only ever moves forward; unlocking a period is a
-deliberate decision made in Money Manager EX.
+deliberate decision made in Money Manager EX. The statement's ending balance is also
+saved where MMEX's own reconcile dialog looks for it, so the next reconciliation in
+MMEX starts from it.
 
 ## Configuration
 

@@ -29,7 +29,7 @@ import {
   type StoredTransaction,
 } from "./guards.js";
 import type { Operation, SplitInput } from "./operations.js";
-import { DEFAULT_TIME, localDate, type StatusKey, TRANSCODE, type TransCode } from "./rows.js";
+import { currencyText, DEFAULT_TIME, localDate, type StatusKey, TRANSCODE, type TransCode } from "./rows.js";
 
 /**
  * Turn a batch of operations into a preview: every name resolved, every rule
@@ -105,7 +105,13 @@ export type PlannedWrite =
       readonly replaceSplits: boolean;
     }
   | { readonly kind: "delete"; readonly id: number }
-  | { readonly kind: "lock_statement"; readonly account: Ref; readonly through: string }
+  | {
+      readonly kind: "lock_statement";
+      readonly account: Ref;
+      readonly through: string;
+      /** The statement ending balance as MMEX's reconcile dialog stores it, so the dialog pre-fills it. */
+      readonly endBalanceText: string;
+    }
   | { readonly kind: "set_payee_category"; readonly payee: Ref; readonly category: Ref }
   | { readonly kind: "set_initial_date"; readonly account: Ref; readonly date: string };
 
@@ -974,7 +980,31 @@ export function prepareChanges(
         summary =
           `lock "${account.name}" through ${operation.through}: ${entries.size} reconciled transaction(s), ` +
           `reconciled balance ${formatMinor(expected)} ${account.symbol}`;
-        pending.push({ kind: "lock_statement", account: account.ref, through: operation.through });
+        const format = db.queryOne<{
+          PFX_SYMBOL: string | null;
+          SFX_SYMBOL: string | null;
+          DECIMAL_POINT: string | null;
+          GROUP_SEPARATOR: string | null;
+        }>(
+          "SELECT PFX_SYMBOL, SFX_SYMBOL, DECIMAL_POINT, GROUP_SEPARATOR FROM CURRENCYFORMATS_V1 WHERE CURRENCYID = ?",
+          [account.currencyId],
+        );
+        const endBalanceText = currencyText(
+          expected,
+          {
+            prefix: format?.PFX_SYMBOL ?? "",
+            suffix: format?.SFX_SYMBOL ?? "",
+            decimalPoint: format?.DECIMAL_POINT ?? ".",
+            groupSeparator: format?.GROUP_SEPARATOR ?? "",
+          },
+          db.liveInfo().get("locale"),
+        );
+        pending.push({
+          kind: "lock_statement",
+          account: account.ref,
+          through: operation.through,
+          endBalanceText,
+        });
         break;
       }
 

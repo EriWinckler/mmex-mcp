@@ -1392,3 +1392,28 @@ describe("reconciliation never guesses", () => {
     ]);
   });
 });
+
+describe("the reconcile dialog's remembered ending balance", () => {
+  it("is saved when a period is locked, the way MMEX's reconcile dialog saves it", async () => {
+    const { reconcileStatement } = await import("../src/write/reconcile.js");
+    const path = makeDb(
+      "UPDATE CURRENCYFORMATS_V1 SET PFX_SYMBOL = '$', SFX_SYMBOL = '', DECIMAL_POINT = '.', GROUP_SEPARATOR = ',' WHERE CURRENCYID = 1;" +
+        `INSERT INTO CHECKINGACCOUNT_V1 (TRANSID,ACCOUNTID,TOACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS,TRANSACTIONNUMBER,NOTES,
+           CATEGID,TRANSDATE,LASTUPDATEDTIME,DELETEDTIME,FOLLOWUPID,TOTRANSAMOUNT,COLOR) VALUES
+         (70,2,-1,2,'Deposit',1234.50,'','','',3,'2026-06-02T12:00:00','','',-1,1234.50,-1);`,
+    );
+    const h = harness(path);
+    const result = reconcileStatement(h.db, h.context.current(), {
+      account: "Savings",
+      from: "2026-06-01",
+      to: "2026-06-30",
+      lines: [{ date: "2026-06-02", amount: "1234.50" }],
+    });
+    h.commit(h.prepare([...result.suggestedOperations]).id);
+    h.close();
+    // INFOTABLE key and value as ReconcileDialog::OnClose writes them (src/dialog/ReconcileDialog.cpp:939-942).
+    expect(
+      rows(path, "SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'RECONCILE_ACCOUNT_2_END_BALANCE'"),
+    ).toEqual([{ INFOVALUE: "$1,234.50" }]);
+  });
+});

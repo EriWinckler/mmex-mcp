@@ -125,3 +125,43 @@ describe("backup pruning", () => {
     );
   });
 });
+
+describe("currency text as Money Manager EX writes it", () => {
+  // MMEX's own read-back rule (CurrencyModel::fromString2CLocale with no LOCALE set,
+  // src/model/CurrencyModel.cpp:337-370): keep digits and . , + - / * ( ), drop the
+  // group separator, turn the decimal point into '.'.
+  const mmexParse = (text: string, decimalPoint: string, groupSeparator: string): number => {
+    let s = text.replace(/[^0-9.,+\-/*()]/g, "");
+    if (groupSeparator !== "") s = s.split(groupSeparator).join("");
+    if (decimalPoint !== "") s = s.split(decimalPoint).join(".");
+    return Number(s);
+  };
+
+  it("formats like CurrencyModel::toCurrency, and MMEX reads it back to the same amount", async () => {
+    const { currencyText } = await import("../src/write/rows.js");
+    const brl = { prefix: "R$", suffix: "", decimalPoint: ".", groupSeparator: " " };
+    const eur = { prefix: "", suffix: " €", decimalPoint: ",", groupSeparator: "." };
+    const jpy = { prefix: "¥", suffix: "", decimalPoint: ".", groupSeparator: " " };
+    expect(currencyText({ units: -600965, places: 2 }, brl)).toBe("R$-6 009.65");
+    expect(currencyText({ units: 123456789, places: 2 }, eur)).toBe("1.234.567,89 €");
+    expect(currencyText({ units: 1500, places: 0 }, jpy)).toBe("¥1 500");
+    expect(currencyText({ units: 0, places: 2 }, brl)).toBe("R$0.00");
+    for (const [units, places, fmt] of [
+      [-600965, 2, brl],
+      [123456789, 2, eur],
+      [-5, 2, eur],
+      [1500, 0, jpy],
+    ] as const) {
+      expect(mmexParse(currencyText({ units, places }, fmt), fmt.decimalPoint, fmt.groupSeparator)).toBe(
+        units / 10 ** places,
+      );
+    }
+  });
+
+  it("uses the LOCALE preference's separators when MMEX has one set", async () => {
+    const { currencyText } = await import("../src/write/rows.js");
+    const brl = { prefix: "R$", suffix: "", decimalPoint: ".", groupSeparator: " " };
+    expect(currencyText({ units: -600965, places: 2 }, brl, "pt_BR")).toBe("R$-6.009,65");
+    expect(currencyText({ units: -600965, places: 2 }, brl, "en_US.UTF-8")).toBe("R$-6,009.65");
+  });
+});

@@ -98,3 +98,58 @@ export function createIdGenerator(
     return last;
   };
 }
+
+export interface CurrencyFormat {
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly decimalPoint: string;
+  readonly groupSeparator: string;
+}
+
+/**
+ * An amount as text, the way CurrencyModel::toCurrency writes it
+ * (src/model/CurrencyModel.cpp:219-334): formatted with grouping, then, when
+ * no LOCALE preference is set, '.' and ',' swapped for the currency's own
+ * decimal point and group separator; with a LOCALE, that locale's marks are
+ * kept. The prefix and suffix symbols are added last.
+ *
+ * MMEX reads such text back by stripping everything but digits and . , + - and
+ * removing the separators (CurrencyModel::fromString2CLocale), so the value
+ * round-trips. An empty decimal point would lose the fraction on that read, so
+ * '.' stands in for it.
+ */
+export function currencyText(
+  amount: { units: number; places: number },
+  format: CurrencyFormat,
+  locale?: string,
+): string {
+  const value = amount.units / 10 ** amount.places;
+  const options = {
+    minimumFractionDigits: amount.places,
+    maximumFractionDigits: amount.places,
+    useGrouping: true,
+  };
+  const tag = locale?.trim().split(/[.@]/)[0]?.replace("_", "-");
+  let body: string | undefined;
+  if (tag) {
+    try {
+      body = new Intl.NumberFormat(tag, options).format(value);
+    } catch {
+      body = undefined; // An unknown locale falls back to the currency's marks, as MMEX does.
+    }
+  }
+  if (body === undefined) {
+    const decimal = format.decimalPoint === "" ? "." : format.decimalPoint;
+    body = new Intl.NumberFormat("en-US", options)
+      .format(value)
+      .replace(/[.,]/g, (mark) => (mark === "." ? "\u0005" : "\t"))
+      .replace("\u0005", decimal)
+      .replace(/\t/g, format.groupSeparator);
+  }
+  return `${format.prefix}${body}${format.suffix}`;
+}
+
+/** INFOTABLE key ReconcileDialog keeps the last statement ending balance under (src/dialog/ReconcileDialog.cpp:939-942). */
+export function reconcileEndBalanceKey(accountId: number): string {
+  return `RECONCILE_ACCOUNT_${accountId}_END_BALANCE`;
+}

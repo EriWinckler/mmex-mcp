@@ -77,6 +77,13 @@ export type PlannedWrite =
       readonly initialDate: string;
       readonly accountNumber: string;
       readonly notes: string;
+      /**
+       * STATEMENTDATE and PAYMENTDUEDATE. MMEX's account dialog saves its two
+       * date pickers, which default to today, so a new account gets today in
+       * both even when nothing is locked (src/dialog/AccountDialog.cpp:695, 699;
+       * confirmed in a file MMEX 1.9.4 created).
+       */
+      readonly dialogDate: string;
     }
   | {
       readonly kind: "create_category";
@@ -714,6 +721,7 @@ export function prepareChanges(
             initialDate: "", // filled in once every transaction date is known
             accountNumber: operation.accountNumber ?? "",
             notes: operation.notes ?? "",
+            dialogDate: today,
           });
         }
         break;

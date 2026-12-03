@@ -328,7 +328,7 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
           `INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, ACCOUNTNUM, STATUS, NOTES, HELDAT, WEBSITE,
              CONTACTINFO, ACCESSINFO, INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID, STATEMENTLOCKED, STATEMENTDATE,
              MINIMUMBALANCE, CREDITLIMIT, INTERESTRATE, PAYMENTDUEDATE, MINIMUMPAYMENT)
-           VALUES (?, ?, ?, ?, 'Open', ?, '', '', '', '', ?, ?, 'TRUE', ?, 0, '', 0, 0, 0, '', 0)`,
+           VALUES (?, ?, ?, ?, 'Open', ?, '', '', '', '', ?, ?, 'TRUE', ?, 0, ?, 0, 0, 0, ?, 0)`,
         ).run(
           accountId,
           write.name,
@@ -338,6 +338,8 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
           toStored(write.initialBalance),
           write.initialDate,
           write.currencyId,
+          write.dialogDate,
+          write.dialogDate,
         );
         createdIds.set(write.key, accountId);
         ids.accounts.push({ name: write.name, accountId });

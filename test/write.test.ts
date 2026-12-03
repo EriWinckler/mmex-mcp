@@ -34,6 +34,7 @@ import { BACKUP_DIR_NAME } from "../src/write/backup.js";
 import { commitPreview } from "../src/write/commit.js";
 import type { Operation } from "../src/write/operations.js";
 import { prepareChanges } from "../src/write/plan.js";
+import { localDate } from "../src/write/rows.js";
 import { PreviewStore } from "../src/write/store.js";
 
 /**
@@ -341,7 +342,9 @@ describe("commit", () => {
       INITIALBAL: 20,
       INITIALDATE: "2026-02-20", // its earliest transaction in the batch
       STATEMENTLOCKED: 0,
-      STATEMENTDATE: "",
+      // Today, as MMEX's account dialog saves it (seen in a file MMEX created).
+      STATEMENTDATE: localDate(new Date()),
+      PAYMENTDUEDATE: localDate(new Date()),
     });
     const plumbing = rows<{ CATEGID: number; PARENTID: number }>(
       path,

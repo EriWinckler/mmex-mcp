@@ -18,7 +18,7 @@ import { Book } from "./book.js";
 import { batchProblems } from "./guards.js";
 import type { Operation } from "./operations.js";
 import { planCreateAccount, planCreateCategory, planCreatePayee } from "./plan-create.js";
-import { planLockStatement } from "./plan-lock.js";
+import { planLockStatement, planRecordStatementBalance } from "./plan-lock.js";
 import { planAddTransaction, planEditOrDeleteTransaction } from "./plan-transaction.js";
 import {
   type BalanceChange,
@@ -74,6 +74,7 @@ export function prepareChanges(
   operations.forEach((operation, index) => {
     const step: Step = {
       report: [],
+      warnings: [],
       summary: "",
       transactionId: null,
       duplicateOf: [],
@@ -96,6 +97,9 @@ export function prepareChanges(
         break;
       case "lock_statement":
         planLockStatement(db, book, step, operation, operations, index, writes);
+        break;
+      case "record_statement_balance":
+        planRecordStatementBalance(db, book, step, operation);
         break;
       case "edit_transaction":
       case "delete_transaction":
@@ -123,12 +127,24 @@ export function prepareChanges(
     }
     const isDuplicate = step.duplicateOf.length > 0;
     const allowed = operation.op === "add_transaction" && operation.allowDuplicate === true;
+    const inLockedPeriod = step.warnings.some((w) => w.code === "LOCKED_PERIOD");
+    const lockedAllowed =
+      (operation.op === "add_transaction" || operation.op === "edit_transaction") &&
+      operation.allowLockedPeriod === true;
     results.push({
       index,
       op: operation.op,
-      status: report.length > 0 ? "error" : isDuplicate && !allowed ? "duplicate" : "ok",
+      status:
+        report.length > 0
+          ? "error"
+          : isDuplicate && !allowed
+            ? "duplicate"
+            : inLockedPeriod && !lockedAllowed
+              ? "locked-period"
+              : "ok",
       summary: step.summary,
       problems: report,
+      warnings: step.warnings,
       transactionId: step.transactionId,
       duplicateOf: step.duplicateOf,
     });

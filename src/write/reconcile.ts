@@ -26,7 +26,7 @@ import { type Caches, flowOfStored, fold } from "./plan.js";
  *
  * This module only analyses. It matches the statement lines a bank gave to the
  * rows in MMEX, and returns what differs and the operations that would fix it,
- * ending with a lock_statement. Writing goes through prepare/commit like any
+ * ending with record_statement_balance. Writing goes through prepare/commit like any
  * other change, so the user sees and approves it first.
  */
 
@@ -326,12 +326,12 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
   }
   if (missing.length > 0) {
     notes.push(
-      "Missing lines are not in suggestedOperations: add each with add_transaction (payee and category) and status 'R', before the lock_statement.",
+      "Missing lines are not in suggestedOperations: add each with add_transaction (payee and category) and status 'R', before the record_statement_balance.",
     );
   }
   if (notOnStatement.length > 0) {
     notes.push(
-      "Rows not on the statement must be resolved by the user (moved, deleted, or left out of the period) before the period can be locked.",
+      "Rows not on the statement are the user's call: move them, delete them, or leave them unreconciled.",
     );
   }
 
@@ -346,11 +346,12 @@ export function reconcileStatement(db: MmexDatabase, caches: Caches, input: Reco
   }
   for (const duplicate of duplicates)
     suggestedOperations.push({ op: "delete_transaction", transactionId: duplicate.transactionId });
+  // MMEX's dialog, on Done: statuses become Reconciled and the ending balance is
+  // remembered. It never locks the period; that is a separate account setting.
   suggestedOperations.push({
-    op: "lock_statement",
+    op: "record_statement_balance",
     account: account.ACCOUNTNAME,
-    through: input.to,
-    reconciledBalance: formatMinor(minor(expectedClosing)),
+    endingBalance: formatMinor(minor(expectedClosing)),
   });
 
   return {

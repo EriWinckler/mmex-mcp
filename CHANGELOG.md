@@ -19,16 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (optionally split), edit, move to MMEX's trash, and create accounts,
   categories and payees.
 - `mmex_reconcile` compares a bank statement with an account the way Money
-  Manager EX's reconcile dialog does, and suggests the fixes; the
-  `lock_statement` operation then closes the period with MMEX's statement lock,
-  only when every transaction up to that day is reconciled and the reconciled
-  balance equals the statement's. Locks only move forward.
+  Manager EX's reconcile dialog does and suggests the fixes; like the dialog, it
+  marks transactions Reconciled and remembers the statement ending balance
+  (`record_statement_balance`), and never locks.
+- `lock_statement` sets MMEX's statement lock when the user asks for it, only when
+  every transaction up to that day is reconciled and the reconciled balance
+  equals the statement's. Locks only move forward.
 - Every commit backs the database up first (`mmex-mcp-backups/` beside it,
   0600, newest 30 kept) and refuses, writing nothing, while Money Manager EX has
   the file open, on a schema other than 21, when the database changed since the
-  preview or the preview expired, inside locked statement periods, for stock and
-  asset transactions, closed and share accounts, amounts with too many decimals,
-  and unconfirmed probable duplicates.
+  preview or the preview expired, for edits and deletes inside locked statement
+  periods, for stock and asset transactions, closed and share accounts, amounts
+  with too many decimals, and unconfirmed probable duplicates or additions into a
+  locked period (MMEX's own warning, confirmed by the user).
 - Rows are written as Money Manager EX 1.9.4 writes them (ids, date formats,
   empty values, -1 markers, split parents, payee category memory, opening dates),
   each rule cited to the MMEX source.

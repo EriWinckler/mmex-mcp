@@ -61,6 +61,7 @@ export function resolveTransaction(
   input: TransactionInput,
   report: Problem[],
   existingPayeeAllowed: (name: string) => VirtualPayee | undefined,
+  warnings: Problem[],
 ): ResolvedTransaction | null {
   const before = report.length;
   const isTransfer = input.code === TRANSCODE.transfer;
@@ -268,9 +269,10 @@ export function resolveTransaction(
     account !== undefined &&
     isLockedFor(account.row, date)
   ) {
-    report.push({
-      code: "STATEMENT_LOCKED",
-      message: `"${account.name}" is locked up to its statement date ${account.row.STATEMENTDATE}; ${date} is inside it.`,
+    // MMEX only warns here and lets the user continue (src/dialog/TrxDialog.cpp:904-913).
+    warnings.push({
+      code: "LOCKED_PERIOD",
+      message: `"${account.name}" is statement-locked up to ${account.row.STATEMENTDATE}; ${date} is inside it. Confirm with allowLockedPeriod.`,
     });
   }
   if (
@@ -279,9 +281,9 @@ export function resolveTransaction(
     toAccount !== undefined &&
     isLockedFor(toAccount.row, date)
   ) {
-    report.push({
-      code: "STATEMENT_LOCKED",
-      message: `"${toAccount.name}" is locked up to its statement date ${toAccount.row.STATEMENTDATE}; ${date} is inside it.`,
+    warnings.push({
+      code: "LOCKED_PERIOD",
+      message: `"${toAccount.name}" is statement-locked up to ${toAccount.row.STATEMENTDATE}; ${date} is inside it. Confirm with allowLockedPeriod.`,
     });
   }
 

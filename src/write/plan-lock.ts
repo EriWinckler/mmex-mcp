@@ -152,6 +152,39 @@ export function planLockStatement(
   step.summary =
     `lock "${account.name}" through ${operation.through}: ${entries.size} reconciled transaction(s), ` +
     `reconciled balance ${formatMinor(expected)} ${account.symbol}`;
+  pending.push({
+    kind: "lock_statement",
+    account: account.ref,
+    through: operation.through,
+  });
+}
+
+/**
+ * What MMEX's reconcile dialog keeps when you press Done or Finish later: the
+ * statement's ending balance, as text in the currency's format, so the dialog
+ * starts from it next time (src/dialog/ReconcileDialog.cpp:939-942).
+ */
+export function planRecordStatementBalance(
+  db: MmexDatabase,
+  book: Book,
+  step: Step,
+  operation: Extract<Operation, { op: "record_statement_balance" }>,
+): void {
+  const { report, pending } = step;
+  step.summary = `remember ${operation.endingBalance} as the last statement ending balance of "${operation.account}"`;
+  const account = book.accounts.get(fold(operation.account));
+  if (account === undefined) {
+    report.push({ code: "UNKNOWN_ACCOUNT", message: `No account named "${operation.account}".` });
+    return;
+  }
+  let ending: Minor;
+  try {
+    ending = parseDecimal(operation.endingBalance, account.places, { allowNegative: true });
+  } catch (error) {
+    if (!(error instanceof AmountError)) throw error;
+    report.push({ code: "INVALID_AMOUNT", message: error.message });
+    return;
+  }
   const format = db.queryOne<{
     PFX_SYMBOL: string | null;
     SFX_SYMBOL: string | null;
@@ -161,8 +194,8 @@ export function planLockStatement(
     "SELECT PFX_SYMBOL, SFX_SYMBOL, DECIMAL_POINT, GROUP_SEPARATOR FROM CURRENCYFORMATS_V1 WHERE CURRENCYID = ?",
     [account.currencyId],
   );
-  const endBalanceText = currencyText(
-    expected,
+  const text = currencyText(
+    ending,
     {
       prefix: format?.PFX_SYMBOL ?? "",
       suffix: format?.SFX_SYMBOL ?? "",
@@ -171,10 +204,6 @@ export function planLockStatement(
     },
     db.liveInfo().get("locale"),
   );
-  pending.push({
-    kind: "lock_statement",
-    account: account.ref,
-    through: operation.through,
-    endBalanceText,
-  });
+  step.summary = `remember ${text} as the last statement ending balance of "${account.name}" (MMEX's reconcile dialog starts from it)`;
+  pending.push({ kind: "record_statement_balance", account: account.ref, text });
 }

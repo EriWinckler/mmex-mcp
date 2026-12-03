@@ -72,7 +72,8 @@ export const WRITE_INSTRUCTIONS =
   "balances before/after; 3) call mmex_commit_changes only after the user explicitly agrees to THAT preview. " +
   "To reconcile an account with a bank statement, call mmex_reconcile with every statement line, show the user " +
   "the result, and commit its suggestedOperations (plus the missing lines, and the user's decisions on rows not on " +
-  "the statement) through the same prepare and commit steps; the final lock_statement closes the period. " +
+  "the statement) through the same prepare and commit steps. Reconciling never locks the period; use lock_statement " +
+  "only when the user asks to lock it. " +
   "Never commit a preview the user has not seen. Set allowDuplicate only on rows the user confirmed are " +
   "separate transactions. Amounts are decimal strings in the account's currency. If a commit is refused with " +
   "MMEX_OPEN, ask the user to quit Money Manager EX; with STALE_PREVIEW or PREVIEW_EXPIRED, prepare again and " +
@@ -116,9 +117,19 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
           z.object({
             index: z.number().int(),
             op: z.string(),
-            status: z.enum(["ok", "error", "duplicate"]),
+            status: z
+              .enum(["ok", "error", "duplicate", "locked-period"])
+              .describe(
+                "'duplicate' needs allowDuplicate and 'locked-period' needs allowLockedPeriod, each only after " +
+                  "the user confirmed it.",
+              ),
             summary: z.string(),
             problems: z.array(problemSchema),
+            warnings: z
+              .array(problemSchema)
+              .describe(
+                "Not errors: things the user must confirm, like a date in a statement-locked period.",
+              ),
             transactionId: z.number().int().nullable(),
             duplicateOf: z
               .array(z.number().int())
@@ -154,6 +165,7 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
           operations: preview.operations.map((o) => ({
             ...o,
             problems: [...o.problems],
+            warnings: [...o.warnings],
             duplicateOf: [...o.duplicateOf],
           })),
           newAccounts: [...preview.newAccounts],
@@ -259,9 +271,10 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
         "first, then date and amount, then the same amount within 3 days, then the same day with a different amount. " +
         "Writes NOTHING. Returns matches, statement lines missing from MMEX, duplicates, MMEX rows not on the " +
         "statement, the balance check, and suggestedOperations (mark reconciled, fix dates and amounts, delete " +
-        "duplicates, then lock_statement). Show the result to the user; add the missing lines with add_transaction " +
-        "(status 'R', before the lock); ask the user what to do with rows not on the statement; then prepare and " +
-        "commit as usual. The lock is refused until the period is fully reconciled and balances.",
+        "duplicates, then record_statement_balance, which is what MMEX's dialog keeps on Done). Show the result to " +
+        "the user; add the missing lines with add_transaction (status 'R'); ask the user what to do with rows not on " +
+        "the statement; then prepare and commit as usual. Like MMEX's dialog, it never locks the period; " +
+        "lock_statement is a separate, explicit step.",
       inputSchema: {
         account: z.string().trim().min(1),
         from: z
@@ -271,7 +284,7 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
         to: z
           .string()
           .regex(/^\d{4}-\d{2}-\d{2}$/)
-          .describe("Statement's last day; the period is locked through it."),
+          .describe("Statement's last day."),
         openingBalance: z
           .string()
           .regex(/^-?\d+(\.\d+)?$/)
@@ -342,7 +355,9 @@ export function registerWriteTools(server: McpServer, context: ServerContext, db
           projectedReconciled: amountSchema.describe(
             "Reconciled balance once every statement line is reconciled.",
           ),
-          difference: amountSchema.describe("projectedReconciled - expectedClosing. Must be 0.00 to lock."),
+          difference: amountSchema.describe(
+            "projectedReconciled - expectedClosing. 0.00 means the account agrees with the statement.",
+          ),
         }),
         suggestedOperations: z.array(operationSchema),
         notes: z.array(z.string()),

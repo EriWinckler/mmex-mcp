@@ -85,8 +85,12 @@ export type PlannedWrite =
       readonly kind: "lock_statement";
       readonly account: Ref;
       readonly through: string;
-      /** The statement ending balance as MMEX's reconcile dialog stores it, so the dialog pre-fills it. */
-      readonly endBalanceText: string;
+    }
+  | {
+      readonly kind: "record_statement_balance";
+      readonly account: Ref;
+      /** The ending balance as MMEX's reconcile dialog stores it, so the dialog pre-fills it. */
+      readonly text: string;
     }
   | { readonly kind: "set_payee_category"; readonly payee: Ref; readonly category: Ref }
   | { readonly kind: "set_initial_date"; readonly account: Ref; readonly date: string };
@@ -94,9 +98,15 @@ export type PlannedWrite =
 export interface OperationResult {
   readonly index: number;
   readonly op: string;
-  readonly status: "ok" | "error" | "duplicate";
+  /**
+   * "duplicate" and "locked-period" each need the user's confirmation
+   * (allowDuplicate / allowLockedPeriod) before the batch can be committed.
+   */
+  readonly status: "ok" | "error" | "duplicate" | "locked-period";
   readonly summary: string;
   readonly problems: readonly Problem[];
+  /** Things the user must confirm, not errors: a statement-locked date. */
+  readonly warnings: readonly Problem[];
   readonly transactionId: number | null;
   readonly duplicateOf: readonly number[];
 }
@@ -187,6 +197,7 @@ export interface VirtualPayee {
 /** The state of one operation while its handler runs; the orchestrator turns it into an OperationResult. */
 export interface Step {
   readonly report: Problem[];
+  readonly warnings: Problem[];
   summary: string;
   transactionId: number | null;
   duplicateOf: number[];

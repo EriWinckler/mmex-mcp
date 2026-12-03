@@ -50,6 +50,14 @@ const status = z
   .enum(STATUS_KEYS)
   .describe("'' unreconciled (default), 'R' reconciled, 'F' follow up, 'D' duplicate, 'V' void.");
 
+const allowLockedPeriod = z
+  .boolean()
+  .optional()
+  .describe(
+    "Set only after the user confirmed writing into a statement-locked period, as MMEX's own " +
+      "'Lock transaction to date ... Do you want to continue?' warning asks.",
+  );
+
 const split = z
   .object({
     category: categoryPath,
@@ -130,6 +138,7 @@ export const addTransactionOp = z
       .boolean()
       .optional()
       .describe("Set only after the user confirmed this really is a second, separate transaction."),
+    allowLockedPeriod: allowLockedPeriod,
   })
   .strict();
 
@@ -157,6 +166,7 @@ export const editTransactionOp = z
       })
       .strict()
       .describe("Only the fields to change. The type (withdrawal/deposit/transfer) cannot change."),
+    allowLockedPeriod: allowLockedPeriod,
   })
   .strict();
 
@@ -178,9 +188,22 @@ export const lockStatementOp = z
   })
   .strict()
   .describe(
-    "Close a reconciled period, as MMEX's 'statement locked' account setting does. Must come after every other " +
+    "Only when the user asks to lock: set MMEX's 'statement locked' account setting through a date. Reconciling " +
+      "never locks by itself (MMEX's reconcile dialog does not either). Must come after every other " +
       "operation. Refused unless every transaction of the account up to that day is reconciled (or void) and the " +
       "reconciled balance equals reconciledBalance. Can only move a lock forward; write mode never unlocks.",
+  );
+
+export const recordStatementBalanceOp = z
+  .object({
+    op: z.literal("record_statement_balance"),
+    account: name,
+    endingBalance: signedAmount.describe("The statement's ending balance."),
+  })
+  .strict()
+  .describe(
+    "Remember a statement's ending balance for the account, as MMEX's reconcile dialog does when you press " +
+      "Done, so MMEX's own dialog starts from it next time. Changes no transaction.",
   );
 
 export const operationSchema = z.discriminatedUnion("op", [
@@ -191,6 +214,7 @@ export const operationSchema = z.discriminatedUnion("op", [
   editTransactionOp,
   deleteTransactionOp,
   lockStatementOp,
+  recordStatementBalanceOp,
 ]);
 
 export const operationsSchema = z.array(operationSchema).min(1).max(MAX_OPERATIONS);

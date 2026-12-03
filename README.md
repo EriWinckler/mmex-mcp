@@ -93,7 +93,7 @@ With `--write`:
 |---|---|
 | `mmex_prepare_changes` | Validates a batch of changes and returns a preview. Writes nothing |
 | `mmex_commit_changes` | Writes a previewed batch, exactly as previewed, in one transaction |
-| `mmex_reconcile` | Compares a bank statement with an account and proposes the fixes and the lock. Writes nothing |
+| `mmex_reconcile` | Compares a bank statement with an account and proposes the fixes. Writes nothing |
 | `mmex_payees` | Lists payees and the category MMEX remembers for each, to match statement lines |
 
 Amounts are exact decimals, never floating point. Every figure comes with a `basis`
@@ -133,10 +133,12 @@ What a commit guarantees:
   `mmex-mcp-backups/` beside it (owner-only permissions, newest 30 kept).
 - **Rows written as Money Manager EX writes them.** Ids, dates, empty values and
   markers follow MMEX 1.9.4's source, each rule cited in `src/write/rows.ts`.
-- **Refused outright:** dates inside a locked statement period, stock and asset
-  transactions, closed and share accounts, amounts with more decimals than the
-  currency allows (never rounded), probable duplicates you have not confirmed, and a
-  database file replaced since the server started.
+- **Refused outright:** editing or deleting a transaction inside a statement-locked
+  period (as MMEX refuses it), stock and asset transactions, closed and share
+  accounts, amounts with more decimals than the currency allows (never rounded), and
+  a database file replaced since the server started.
+- **Confirmed by you first:** probable duplicates, and adding a transaction into a
+  statement-locked period (MMEX's own "Do you want to continue?" warning).
 
 To restore a backup: quit Money Manager EX, copy the backup over the database file,
 and restart the MCP server so it reads the restored file.
@@ -158,14 +160,15 @@ that pairing is unambiguous. The result lists the lines missing from MMEX, dupli
 and MMEX transactions that are not on the statement, together with the operations
 that fix them. Those operations go through the same preview and approval.
 
-The batch ends with `lock_statement`, which sets MMEX's statement lock through the
-statement's last day: nothing dated on or before it can be added, edited or deleted
-afterwards, under MMEX's own rules and this server's. The lock is refused unless every
-transaction of the account up to that day is reconciled and the reconciled balance
-equals the statement's. A lock only ever moves forward; unlocking a period is a
-deliberate decision made in Money Manager EX. The statement's ending balance is also
-saved where MMEX's own reconcile dialog looks for it, so the next reconciliation in
-MMEX starts from it.
+Like MMEX's dialog, a reconciliation marks the matched transactions Reconciled and
+remembers the statement's ending balance where MMEX's own reconcile dialog looks for
+it, so the next reconciliation in MMEX starts from it. It does not lock anything.
+
+Locking a period is a separate step, taken only when you ask for it: `lock_statement`
+sets the same "statement locked" account setting MMEX offers in its account dialog.
+As a safeguard of this server, it is refused unless every transaction of the account
+up to that day is reconciled and the reconciled balance equals the statement's, and it
+only moves a lock forward; unlocking stays a decision made in Money Manager EX.
 
 ## Configuration
 
@@ -236,7 +239,7 @@ tested: 250 tests, run in CI on Linux, macOS and Windows with Node 22 and 24.
 | Exact money arithmetic | Done |
 | Synthetic database generator | Done |
 | Write mode: preview, commit, guards, backups | Done |
-| Reconciliation and statement lock | Done |
+| Reconciliation, statement lock on request | Done |
 | Answer-accuracy regression suite | Planned |
 | Encrypted `.emb` support | Planned |
 

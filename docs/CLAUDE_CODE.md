@@ -128,8 +128,9 @@ to it before every commit.
 To reconcile, give Claude the statement ("reconcile Checking with this
 month's statement"). It calls `mmex_reconcile`, shows you what matches, what is
 missing, duplicated or not on the statement, and the balance check; you decide
-about the leftovers; the approved batch marks everything reconciled and locks the
-period through the statement's last day.
+about the leftovers; the approved batch marks everything reconciled and remembers
+the statement's ending balance, as MMEX's reconcile dialog does. Locking the period
+is a separate request ("lock Checking through the 30th").
 
 If Claude reports `MMEX_OPEN`, quit Money Manager EX (or, after a crash, open
 the file in MMEX once and quit it normally). `STALE_PREVIEW` or

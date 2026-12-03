@@ -555,25 +555,39 @@ describe("guards: every refusal leaves the file untouched", () => {
         payee: "Market",
         category: "Food",
       }),
-    ).toEqual(["STATEMENT_LOCKED"]);
-    expect(
-      codes({
-        op: "add_transaction",
-        type: "transfer",
-        account: "Checking",
-        toAccount: "Locked",
-        date: "2026-01-20",
-        amount: "1",
-        category: "Transfer",
-      }),
-    ).toEqual(["STATEMENT_LOCKED"]);
+    ).toEqual([]);
+    // Adding into a locked period is MMEX's Yes/No warning (src/dialog/TrxDialog.cpp:904-913):
+    // the preview asks for confirmation instead of refusing.
+    const lockedAdd = {
+      op: "add_transaction",
+      type: "transfer",
+      account: "Checking",
+      toAccount: "Locked",
+      date: "2026-01-20",
+      amount: "1",
+      category: "Transfer",
+    } as const;
+    const pending = h.prepare([lockedAdd]).preview;
+    expect(pending.operations[0]).toMatchObject({ status: "locked-period", problems: [] });
+    expect(pending.operations[0]?.warnings.map((w) => w.code)).toEqual(["LOCKED_PERIOD"]);
+    expect(pending.committable).toBe(false);
+    const confirmed = h.prepare([{ ...lockedAdd, allowLockedPeriod: true }]).preview;
+    expect(confirmed.operations[0]?.status).toBe("ok");
+    expect(confirmed.committable).toBe(true);
     expect(codes({ op: "edit_transaction", transactionId: 12, set: { notes: "x" } })).toEqual([
       "STATEMENT_LOCKED",
     ]);
     expect(codes({ op: "delete_transaction", transactionId: 12 })).toEqual(["STATEMENT_LOCKED"]);
+    // Moving an unlocked transaction INTO a locked period is the same warning; editing one
+    // already inside it stays refused, as MMEX refuses to open it.
     expect(
       codes({ op: "edit_transaction", transactionId: 10, set: { account: "Locked", date: "2026-01-20" } }),
-    ).toEqual(["STATEMENT_LOCKED"]);
+    ).toEqual([]);
+    expect(
+      h.prepare([
+        { op: "edit_transaction", transactionId: 10, set: { account: "Locked", date: "2026-01-20" } },
+      ]).preview.operations[0]?.status,
+    ).toBe("locked-period");
     expect(
       codes({
         op: "add_transaction",
@@ -1236,7 +1250,8 @@ describe("reconciliation and statement lock", () => {
       { op: "edit_transaction", transactionId: 53, set: { status: "R", amount: "30.00" } },
       { op: "edit_transaction", transactionId: 56, set: { status: "R" } },
       { op: "delete_transaction", transactionId: 54 },
-      { op: "lock_statement", account: "Savings", through: "2026-03-31", reconciledBalance: "994.11" },
+      // What MMEX's reconcile dialog keeps on Done; it never locks anything.
+      { op: "record_statement_balance", account: "Savings", endingBalance: "994.11" },
     ]);
   });
 
@@ -1245,8 +1260,15 @@ describe("reconciliation and statement lock", () => {
     const path = makeDb(MONTH);
     const h = harness(path);
     const result = reconcileStatement(h.db, h.context.current(), statement);
-    const [lock] = result.suggestedOperations.slice(-1) as [Operation];
-    const fixes = result.suggestedOperations.slice(0, -1);
+    // Locking is never suggested; it is the explicit equivalent of MMEX's account setting.
+    expect(result.suggestedOperations.some((o) => o.op === "lock_statement")).toBe(false);
+    const lock: Operation = {
+      op: "lock_statement",
+      account: "Savings",
+      through: "2026-03-31",
+      reconciledBalance: "994.11",
+    };
+    const fixes = [...result.suggestedOperations];
     const addFee: Operation = {
       op: "add_transaction",
       type: "withdrawal",
@@ -1291,7 +1313,7 @@ describe("reconciliation and statement lock", () => {
       "STATEMENT_LOCKED",
     ]);
     expect(
-      codes([
+      h.prepare([
         {
           op: "add_transaction",
           type: "deposit",
@@ -1301,8 +1323,8 @@ describe("reconciliation and statement lock", () => {
           payee: "Market",
           category: "Food",
         },
-      ]),
-    ).toEqual(["STATEMENT_LOCKED"]);
+      ]).preview.operations[0]?.status,
+    ).toBe("locked-period");
     expect(
       codes([
         {

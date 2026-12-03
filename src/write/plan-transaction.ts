@@ -66,6 +66,7 @@ export function planAddTransaction(
     },
     report,
     (name) => payeeFor(book, step, name),
+    step.warnings,
   );
   step.summary = `${operation.type} ${operation.amount ?? "(split total)"} on ${operation.date}, ${operation.account}${
     operation.toAccount !== undefined ? ` -> ${operation.toAccount}` : ""
@@ -268,6 +269,7 @@ export function planEditOrDeleteTransaction(
     },
     report,
     (name) => payeeFor(book, step, name),
+    step.warnings,
   );
   if (resolved !== null) {
     const nameOfPayee = (ref: Ref | null): string =>

@@ -449,22 +449,23 @@ function applyWrites(tx: Database.Database, writes: readonly PlannedWrite[], sta
         tx.prepare(
           "UPDATE ACCOUNTLIST_V1 SET STATEMENTLOCKED = 1, STATEMENTDATE = ? WHERE ACCOUNTID = ?",
         ).run(write.through, id(write.account));
-        {
-          // What ReconcileDialog::OnClose saves, so MMEX's own dialog starts from this
-          // statement next time (InfoModel::saveString: update by name, else insert).
-          const name = reconcileEndBalanceKey(id(write.account));
-          const updated = tx
-            .prepare("UPDATE INFOTABLE_V1 SET INFOVALUE = ? WHERE INFONAME = ? COLLATE NOCASE")
-            .run(write.endBalanceText, name);
-          if (updated.changes === 0) {
-            tx.prepare("INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (?, ?, ?)").run(
-              nextId(),
-              name,
-              write.endBalanceText,
-            );
-          }
+        break;
+      case "record_statement_balance": {
+        // What ReconcileDialog::OnClose saves, so MMEX's own dialog starts from this
+        // statement next time (InfoModel::saveString: update by name, else insert).
+        const name = reconcileEndBalanceKey(id(write.account));
+        const updated = tx
+          .prepare("UPDATE INFOTABLE_V1 SET INFOVALUE = ? WHERE INFONAME = ? COLLATE NOCASE")
+          .run(write.text, name);
+        if (updated.changes === 0) {
+          tx.prepare("INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (?, ?, ?)").run(
+            nextId(),
+            name,
+            write.text,
+          );
         }
         break;
+      }
       case "set_initial_date":
         tx.prepare("UPDATE ACCOUNTLIST_V1 SET INITIALDATE = ? WHERE ACCOUNTID = ?").run(
           write.date,

@@ -51,9 +51,10 @@ transaction, and only a batch the assistant previewed with
 - when the schema version is not 21 (MMEX 1.9.2 to 1.9.4);
 - when the database changed after the preview, or the preview is older than 30
   minutes, so what is written is exactly what was shown;
-- anything inside a locked statement period, stock or asset transactions,
-  closed and share accounts, amounts with more decimals than the currency has,
-  and probable duplicates that were not confirmed.
+- editing or deleting anything inside a locked statement period, stock or asset
+  transactions, closed and share accounts, amounts with more decimals than the
+  currency has, and, until the user confirms them, probable duplicates and
+  additions into a locked period (MMEX itself asks for the same confirmation).
 
 - when the file at the database path is no longer the file the server opened
   (`DB_REPLACED`: a restored backup, a sync client), so it never validates one

@@ -125,8 +125,8 @@ changes, and say when it is right; only then does Claude call
 `mmex_commit_changes`. The database is backed up into `mmex-mcp-backups/` next
 to it before every commit.
 
-To reconcile, give Claude the statement ("reconcile Nubank Conta with this
-November statement"). It calls `mmex_reconcile`, shows you what matches, what is
+To reconcile, give Claude the statement ("reconcile Checking with this
+month's statement"). It calls `mmex_reconcile`, shows you what matches, what is
 missing, duplicated or not on the statement, and the balance check; you decide
 about the leftovers; the approved batch marks everything reconciled and locks the
 period through the statement's last day.
